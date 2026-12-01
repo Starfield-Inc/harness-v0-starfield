@@ -180,6 +180,17 @@ def _read_model(page, model, source, mode):
     return rows
 
 
+def _apply_due_step(found, read_date):
+    """A provider can keep listing "old price through D, new price from E" after E has come. From E on, the new
+    price is the current one, so it becomes the model's price and the dated row is not written."""
+    if len(found) < 2:
+        return found
+    (name, *_), (step_name, step_in, step_out) = found
+    if STEP_DATE.fullmatch(step_name).group(2) > read_date:
+        return found
+    return [(name, step_in, step_out)]
+
+
 def _check_prices(price_in, price_out, who):
     if price_in <= 0 or price_out <= 0:
         raise Unreadable(f"{who}: prices must be positive (input {price_in}, output {price_out})")
@@ -232,7 +243,7 @@ def _read_page(page, raw, read_date):
     for model in page["models"]:
         mode = model.get("mode", "text")
         try:
-            found = _read_model(page, model, sources[mode], mode)
+            found = _apply_due_step(_read_model(page, model, sources[mode], mode), read_date)
         except Unreadable as err:
             failed.append((model["model"], str(err)))
             continue

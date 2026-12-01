@@ -189,6 +189,20 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(report), 1)
         self.assertIn("gemma-9", report[0])
 
+    def test_a_step_whose_date_has_come_is_the_current_price_and_has_no_row_of_its_own(self):
+        """The page keeps saying "old through 30 November, new from 1 December" after 1 December."""
+        def on(*day):
+            rows = pr.read_prices(config(), fetcher({URL: page("good")}),
+                                  lambda: datetime(*day, 9, 30, tzinfo=timezone.utc))
+            return {r["model"]: (r["input_usd_per_1m"], r["output_usd_per_1m"]) for r in rows
+                    if r["model"].startswith("gemma-9")}
+        before = on(2026, 11, 30)
+        self.assertEqual(sorted(before), ["gemma-9 (Standard)", "gemma-9 (Standard) from 2026-12-01"])
+        new_price = before["gemma-9 (Standard) from 2026-12-01"]
+        self.assertNotEqual(before["gemma-9 (Standard)"], new_price)
+        for day in ((2026, 12, 1), (2026, 12, 2)):
+            self.assertEqual(on(*day), {"gemma-9 (Standard)": new_price})
+
     def test_page_that_cannot_be_fetched_is_refused(self):
         fetch = fetcher({URL: pr.PriceReadError("Acme: could not fetch " + URL)})
         with self.assertRaises(pr.PriceReadError) as ctx:

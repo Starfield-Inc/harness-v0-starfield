@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from harness.checks import Check, FAIL, FLAG, PASS
-from harness.price_reader import carried_from
+from harness.price_reader import STEP_DATE, carried_from
 
 COLUMNS = ["read_date", "provider", "model", "input_usd_per_1m", "output_usd_per_1m",
            "unit", "source_url", "page_date_if_shown", "how_read", "label"]
@@ -78,12 +78,25 @@ def _row_diff(today, prev):
     p = Counter(_key(r) for r in prev["rows"])
     missing, new = sorted((p - t).elements()), sorted((t - p).elements())
     accepted = today["accepted"] or {"added": set(), "removed": set()}
-    unlisted_missing = [k for k in missing if k not in accepted["removed"]]
+    unlisted_missing = [k for k in missing if k not in accepted["removed"] and k not in _due_steps(today, prev)]
     unlisted_new = [k for k in new if k not in accepted["added"]]
     return missing, new, unlisted_missing, unlisted_new
 
 
+def _due_steps(today, prev):
+    """Dated rows of the previous sheet whose date has come while their model is still listed. The reader folds
+    such a row into the model's price, so its absence is expected."""
+    m = FILE_DATE.fullmatch(today["path"].name)
+    if not m:
+        return set()
+    names = {_key(r) for r in today["rows"]}
+    return {(provider, model) for provider, model in (_key(r) for r in prev["rows"])
+            if (s := STEP_DATE.fullmatch(model)) and s.group(2) <= m.group(1) and (provider, s.group(1)) in names}
+
+
 def _accepted_text(today):
+    if not today["accepted"]:
+        return "the date of a scheduled price step has come, so its row is now the model's price"
     return f"listed in row-changes.json for {today['accepted_date']}: {today['accepted']['note']}"
 
 

@@ -19,7 +19,20 @@ How to report a mistake: email hello@starfield.net.
 
 ## Entries
 
-No corrections yet.
+### C-001
+
+| Field | Entry |
+|---|---|
+| ID | C-001 |
+| Date found | 2026-12-01 |
+| Date fixed | 2026-12-01 |
+| Post | None. The data file was public in this repository. |
+| What was wrong | The price sheet of 1 Dec 2026 gave gemini-4-argon (Standard) as $2 input and $10 output per 1M tokens, with a second row "from 2026-12-01" at $4 and $20. |
+| What is right | $4 input and $20 output per 1M tokens, in one row. Google's page said $2 and $10 applied through 30 November 2026, and $4 and $20 from 1 December 2026. |
+| Cause | The price reader always took the first price as the current one, also after the date of the new price had come. The reader is fixed. |
+| Found by | Starfield, while checking the new price tracker page against Google's pricing page |
+| Checked by | The fixed reader, run again on Google's page on 1 Dec 2026 |
+| Files changed | `data/prices/price-sheet-2026-12-01.csv` |
 
 ## Template (not a real correction)
 

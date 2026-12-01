@@ -160,6 +160,19 @@ class TestRules(SheetCase):
         for listed_on in ("2026-10-27", "2026-10-31"):
             self.assertEqual(checks(listed_on)["same rows"], FAIL, listed_on)
 
+    def test_a_dated_row_that_has_come_due_may_leave_the_sheet(self):
+        prev = [row("2026-10-29"), row("2026-10-29", "A", "m1 from 2026-10-30", "3", "9")]
+        result = self.run_checks([row("2026-10-30", inp="3", out="9")], prev)
+        self.assertEqual((result["same rows"].status, result["row count"].status), (FLAG, FLAG))
+        self.assertIn("scheduled price step has come", result["same rows"].detail)
+        self.assertEqual(result["price changes"].status, FLAG)
+
+    def test_a_dated_row_may_not_leave_before_its_date_or_without_its_model(self):
+        early = [row("2026-10-29"), row("2026-10-29", "A", "m1 from 2026-10-31", "3", "9")]
+        self.assertEqual(self.run_checks([row("2026-10-30")], early)["same rows"].status, FAIL)
+        alone = [row("2026-10-29"), row("2026-10-29", "B", "m2 from 2026-10-30", "3", "9")]
+        self.assertEqual(self.run_checks([row("2026-10-30")], alone)["same rows"].status, FAIL)
+
     def test_a_row_carried_by_the_config_is_never_stale(self):
         old = '"Carried forward from the 2026-10-01 read, no longer on the provider\'s page"'
         rows = [row("2026-10-30"), row("2026-10-30", "B", "m2", how=old, label='"published by B, not on the page on 2026-10-30"')]
