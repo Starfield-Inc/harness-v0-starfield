@@ -49,7 +49,7 @@ class SheetCase(unittest.TestCase):
 class TestRules(SheetCase):
     def test_all_pass_on_a_good_sheet(self):
         result = self.run_checks(self.good_today())
-        self.assertEqual(len(result), 9)
+        self.assertEqual(len(result), 10)
         self.assertTrue(all(c.status == PASS for c in result.values()), result)
 
     def test_columns(self):
@@ -133,6 +133,21 @@ class TestRules(SheetCase):
         self.assertEqual(result["labels"].status, PASS)
         self.assertEqual(self.run_checks(self.good_today())["carried rows"].status, PASS)
 
+    def test_a_kept_row_is_flagged_and_is_stale_after_seven_days(self):
+        def kept(last_read):
+            how = f'"Kept from the {last_read} read, page not readable on 2026-10-30"'
+            label = f'"published by B, last read on {last_read}, not readable on 2026-10-30"'
+            return [row("2026-10-30"), row("2026-10-30", "B", "m2", how=how, label=label)]
+        recent = self.run_checks(kept("2026-10-25"))
+        self.assertEqual(recent["carried rows"].status, FLAG)
+        self.assertEqual(recent["stale rows"].status, PASS)
+        self.assertEqual(recent["labels"].status, PASS)
+        old = self.run_checks(kept("2026-10-23"))
+        self.assertEqual(old["stale rows"].status, FLAG)
+        self.assertIn("('B', 'm2') last read on 2026-10-23", old["stale rows"].detail)
+        self.assertEqual(self.run_checks(kept("2026-10-24"))["stale rows"].status, PASS)
+        self.assertEqual(self.run_checks(self.good_today())["stale rows"].status, PASS)
+
     def test_price_changes_ignore_a_carried_row(self):
         prev = [row("2026-10-29"), row("2026-10-29", "B", "m2", inp="0.5")]
         rows = [row("2026-10-30"), row("2026-10-30", "B", "m2", how=CARRIED)]
@@ -189,7 +204,7 @@ class TestBadFiles(SheetCase):
     def test_missing_today_fails_without_raising(self):
         prev = self.write("price-sheet-2026-10-29.csv", [row("2026-10-29")])
         result = check_price_sheet(self.dir / "price-sheet-2026-10-30.csv", prev)
-        self.assertEqual(len(result), 9)
+        self.assertEqual(len(result), 10)
         self.assertTrue(all(c.status == FAIL for c in result))
 
     def test_missing_previous_fails_only_comparing_rules(self):

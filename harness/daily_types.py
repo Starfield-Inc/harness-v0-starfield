@@ -15,15 +15,6 @@ class PriceResult:
 
 
 @dataclass(frozen=True)
-class GpuResult:
-    day: date
-    run_csvs: list[Path]
-    summary: Path | None
-    checks: list[Check]
-    notes: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
 class PublishResult:
     harness_sha: str
     pr_urls: list[str]
@@ -31,6 +22,7 @@ class PublishResult:
     text: str = ""
     found: bool = False
     checks: list[Check] = field(default_factory=list)
+    skipped: str = ""  # why no site pull request was opened on purpose; empty when one was or should have been
 
 
 def is_dry_run(env: dict) -> bool:

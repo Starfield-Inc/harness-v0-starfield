@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 
 from harness import price_reader
-from harness.checks import Check, FAIL, PASS
+from harness.checks import Check, FAIL, FLAG, PASS
 from harness.checks.prices import FILE_DATE, check_price_sheet
 from harness.daily_types import PriceResult
 
@@ -43,6 +43,10 @@ def run(day: date, repo: Path, read_pages=price_reader.main) -> PriceResult:
             checks.append(Check("price read", FAIL, f"reader finished but {sheet.name} was not written"))
         else:
             checks.append(Check("price read", PASS, f"wrote {sheet.name}"))
+            unread = [line.removeprefix("NOT READABLE: ") for line in err.getvalue().splitlines()
+                      if line.startswith("NOT READABLE: ")]
+            if unread:
+                checks.append(Check("unreadable rows", FLAG, "last price kept: " + "; ".join(unread)))
     except Exception as e:
         checks.append(Check("price read", FAIL, f"{type(e).__name__}: {e}"))
     if checks[0].status == PASS:

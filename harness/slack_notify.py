@@ -117,17 +117,13 @@ def _pr_link(item) -> str:
     return f"<{url}|{_esc(title)}>"
 
 
-def build_run_message(day, checks, price_sheet, previous_price_sheet, speed_csv, previous_speed_csvs,
-                      pr_urls, draft) -> str:
+def build_run_message(day, checks, price_sheet, previous_price_sheet, pr_urls, draft, skipped="") -> str:
     """pr_urls holds URLs, or (url, title) pairs."""
     lines = [f"*Model Watch daily run, {fmt_day(day)}*", "", "*Findings*"]
-    if speed_csv and Path(speed_csv).exists():
-        lines += speed_lines(speed_csv, previous_speed_csvs)
-    else:
-        lines.append("• No speed data today: the GPU step did not produce a summary.")
     lines += price_lines(price_sheet, previous_price_sheet)
     lines += ["", "*Checks*", *check_lines(checks), "", "*Review*"]
-    lines += [f"• {_pr_link(p)}" for p in pr_urls] or ["No pull request was opened."]
+    lines += [f"• {_pr_link(p)}" for p in pr_urls] or [
+        f"No site pull request today: {skipped}." if skipped else "No pull request was opened."]
     if draft:
         lines.append("Draft: checks failed, do not merge until fixed")
     return "\n".join(lines)
@@ -206,16 +202,13 @@ def send(url, text, env, out, quiet=False, scrubber=scrub, blocks=None) -> bool:
         return False
 
 
-def notify_run(day, repo, env, checks, price_result, gpu_result, published, out=None) -> None:
+def notify_run(day, repo, env, checks, price_result, published, out=None) -> None:
     """Post message A. Nothing in here can raise."""
     out = out or sys.stdout
     try:
-        speed = gpu_result.summary if gpu_result else None
-        earlier = sorted(p for p in (Path(repo) / "data" / "speed").glob("speed-*.csv")
-                         if (m := SPEED_FILE.fullmatch(p.name)) and m.group(1) < day.isoformat())
-        text = build_run_message(day, checks, price_result.sheet, price_result.previous_sheet, speed,
-                                 earlier, published.pr_urls if published else [],
-                                 published.draft if published else False)
+        text = build_run_message(day, checks, price_result.sheet, price_result.previous_sheet,
+                                 published.pr_urls if published else [], published.draft if published else False,
+                                 published.skipped if published else "")
         if is_dry_run(env):
             print(scrub(text, env), file=out)
         else:
@@ -233,8 +226,9 @@ def _parser():
     for name in ("live", "run"):
         s = sub.add_parser(name)
         s.add_argument("--day", required=True, type=date.fromisoformat)
-        s.add_argument("--speed")
-        s.add_argument("--prev-speed", action="append", default=[])
+        if name == "live":
+            s.add_argument("--speed")
+            s.add_argument("--prev-speed", action="append", default=[])
         s.add_argument("--prices")
         s.add_argument("--prev-prices")
         if name == "live":
@@ -255,8 +249,7 @@ def _message(args) -> str:
     for item in args.check:
         status, name, *detail = item.split("|", 2)
         checks.append(Check(name, status, detail[0] if detail else ""))
-    return build_run_message(args.day, checks, args.prices, args.prev_prices, args.speed, args.prev_speed,
-                             args.pr, args.draft)
+    return build_run_message(args.day, checks, args.prices, args.prev_prices, args.pr, args.draft)
 
 
 def main(argv=None, environ=None, out=None) -> int:

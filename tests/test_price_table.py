@@ -383,5 +383,31 @@ class CarriedRowTests(Case):
         self.assertNotIn("no longer on", self.table([]))
 
 
+class KeptRowTests(Case):
+    """A row the reader could not read today keeps its last price and says the page was not readable."""
+
+    def kept_table(self):
+        import csv
+        today, prev = self.dir / "today.csv", self.dir / "prev.csv"
+        carried_sheet(prev, "2026-10-30", [], [("A", "m1", 2, 10), ("B", "m2", 0.1, 0.5)])
+        with Path(today).open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f, lineterminator="\n")
+            w.writerow(price_table.COLUMNS)
+            w.writerow(["2026-11-02", "A", "m1", "2", "10", "USD per 1M tokens", "https://x.test", "none", "RAW", "published by A"])
+            w.writerow(["2026-11-02", "B", "m2", "0.1", "0.5", "USD per 1M tokens", "https://x.test", "none",
+                        "Kept from the 2026-10-30 read, page not readable on 2026-11-02",
+                        "published by B, last read on 2026-10-30, not readable on 2026-11-02"])
+        return price_table.build_table(today, prev, self.config)
+
+    def test_a_kept_row_is_named_as_kept_and_the_note_says_not_readable(self):
+        text = self.kept_table()
+        self.assertIn("| B | m2 | $0.10 | $0.50 | kept from 30 Oct 2026, page not readable today "
+                      "| published by B, last read on 2026-10-30, not readable on 2026-11-02 |", text)
+        self.assertIn("m2 is not readable on B's pricing page today. The price shown is the one read on 30 Oct 2026.", text)
+        self.assertNotIn("no longer on", text)
+        self.assertTrue(price_table.CARRIED_NOTE.fullmatch(
+            "m2 is not readable on B's pricing page today. The price shown is the one read on 30 Oct 2026."))
+
+
 if __name__ == "__main__":
     unittest.main()

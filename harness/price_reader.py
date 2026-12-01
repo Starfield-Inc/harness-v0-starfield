@@ -28,7 +28,9 @@ UNIT_FACTORS = {
 }
 HOW_READ = {"text": "Script: page text", "html": "Script: raw HTML", "markdown": "Script: page markdown"}
 CARRIED_HOW_READ = "Carried forward from the {date} read, no longer on the provider's page"
-CARRIED_FROM = re.compile(r"^Carried forward from the (\d{4}-\d{2}-\d{2}) read")
+KEPT_HOW_READ = "Kept from the {date} read, page not readable on {today}"
+KEPT_LABEL = "published by {provider}, last read on {date}, not readable on {today}"
+CARRIED_FROM = re.compile(r"^(?:Carried forward|Kept) from the (\d{4}-\d{2}-\d{2}) read")
 USER_AGENT = ("StarfieldModelWatchPriceReader/0.1 "
               "(reads each public pricing page once a day; contact hello@starfield.net)")
 DEFAULT_WINDOW = 800
@@ -37,7 +39,11 @@ DEFAULT_OUT_DIR = Path(__file__).resolve().parent.parent / "data" / "prices"
 
 
 class PriceReadError(RuntimeError):
-    pass
+    """A problem with the config or the run itself. It stops the run and no file is written."""
+
+
+class Unreadable(PriceReadError):
+    """A page or a row could not be read today. read_prices keeps the last known price for it instead."""
 
 
 def carried_from(how_read):
@@ -90,7 +96,7 @@ def _number(text, who, what):
     try:
         return Decimal(text)
     except InvalidOperation:
-        raise PriceReadError(f"{who}: could not read the {what} as a number (got {text!r})") from None
+        raise Unreadable(f"{who}: could not read the {what} as a number (got {text!r})") from None
 
 
 def _group(match, name):
@@ -110,7 +116,7 @@ def _iso_date(text, who):
             return datetime.strptime(text.strip(), fmt).date().isoformat()
         except ValueError:
             pass
-    raise PriceReadError(f"{who}: could not read the date {text!r}")
+    raise Unreadable(f"{who}: could not read the date {text!r}")
 
 
 def _factor(unit, who):
@@ -135,7 +141,7 @@ def _window(source, model, others, who):
                 break
     if start < 0:
         tried = ", ".join(repr(a) for a in anchors)
-        raise PriceReadError(f"{who}: model not found on the page (tried anchors {tried})")
+        raise Unreadable(f"{who}: model not found on the page (tried anchors {tried})")
     end = start + model.get("window", DEFAULT_WINDOW)
     for other in others:
         for other_anchor in _anchors(other):
@@ -148,7 +154,7 @@ def _window(source, model, others, who):
 def _search(pattern, window, who, what):
     match = re.search(pattern, window)
     if not match:
-        raise PriceReadError(f"{who}: {what} not found (pattern {pattern!r})")
+        raise Unreadable(f"{who}: {what} not found (pattern {pattern!r})")
     return match
 
 
@@ -175,9 +181,9 @@ def _read_model(page, model, source, mode):
 
 def _check_prices(price_in, price_out, who):
     if price_in <= 0 or price_out <= 0:
-        raise PriceReadError(f"{who}: prices must be positive (input {price_in}, output {price_out})")
+        raise Unreadable(f"{who}: prices must be positive (input {price_in}, output {price_out})")
     if price_in > price_out:
-        raise PriceReadError(f"{who}: input price {price_in} is above output price {price_out}; check the pattern")
+        raise Unreadable(f"{who}: input price {price_in} is above output price {price_out}; check the pattern")
 
 
 def _read_step(step, window, name, factor, who):
@@ -187,10 +193,10 @@ def _read_step(step, window, name, factor, who):
         return []
     if not all(found.values()):
         missing = [k for k, v in found.items() if not v]
-        raise PriceReadError(f"{who}: the page shows a scheduled change but the {missing[0]} step was not found")
+        raise Unreadable(f"{who}: the page shows a scheduled change but the {missing[0]} step was not found")
     dates = {_iso_date(_group(m, "date"), who) for m in found.values()}
     if len(dates) != 1:
-        raise PriceReadError(f"{who}: scheduled input and output changes have different dates {sorted(dates)}")
+        raise Unreadable(f"{who}: scheduled input and output changes have different dates {sorted(dates)}")
     price_in = _number(_group(found["input"], "value"), who, "step input price") * factor
     price_out = _number(_group(found["output"], "value"), who, "step output price") * factor
     _check_prices(price_in, price_out, who + " (scheduled change)")
@@ -198,11 +204,13 @@ def _read_step(step, window, name, factor, who):
 
 
 def _read_page(page, raw, read_date):
+    """Return (rows, failed). A page-level problem raises Unreadable. failed holds (model, reason) for each model
+    on the page that could not be read, and read_prices keeps its last price."""
     provider = page["provider"]
     text = page_text(raw)
     unit_check = page.get("unit_check")
     if unit_check and not re.search(unit_check, text):
-        raise PriceReadError(
+        raise Unreadable(
             f"{provider}: unit check failed on {page['url']}: the page does not say {unit_check!r}, "
             f"but the config says the unit is {page.get('unit', 'usd_per_1m')}")
     page_date = "none"
@@ -217,30 +225,37 @@ def _read_page(page, raw, read_date):
     for model in page["models"]:
         if ("anchor" in model) == ("anchors" in model):
             raise PriceReadError(f"{provider} / {model['model']}: give either 'anchor' or 'anchors' in the config")
-    rows = []
+        if model.get("mode", "text") not in HOW_READ:
+            raise PriceReadError(f"{provider} / {model['model']}: unknown mode {model.get('mode', 'text')!r}")
+    rows, failed = [], []
     for model in page["models"]:
         mode = model.get("mode", "text")
-        if mode not in HOW_READ:
-            raise PriceReadError(f"{provider} / {model['model']}: unknown mode {mode!r}")
-        for name, price_in, price_out in _read_model(page, model, sources[mode], mode):
+        try:
+            found = _read_model(page, model, sources[mode], mode)
+        except Unreadable as err:
+            failed.append((model["model"], str(err)))
+            continue
+        for name, price_in, price_out in found:
             rows.append({
                 "read_date": read_date, "provider": provider, "model": name,
                 "input_usd_per_1m": _plain(price_in), "output_usd_per_1m": _plain(price_out),
                 "unit": UNIT_TEXT, "source_url": page["url"], "page_date_if_shown": page_date,
                 "how_read": HOW_READ[mode], "label": f"published by {provider}",
             })
-    rows += [_carried_row(page, entry, raw, read_date) for entry in page.get("carried", [])]
-    return rows
+    rows += [_carried_row(page, entry, raw, read_date, text) for entry in page.get("carried", [])]
+    return rows, failed
 
 
-def _carried_row(page, entry, raw, read_date):
+def _carried_row(page, entry, raw, read_date, text=None):
     """A row the provider took off its page, kept with the price of its last read and labelled as such."""
     provider = page["provider"]
     who = f"{provider} / {entry.get('model')} (carried forward)"
     for key in ("model", "input", "output", "carried_from", "reason", "source_url"):
         if not entry.get(key):
             raise PriceReadError(f"{who}: the carried entry in the config has no {key}")
-    if entry["model"] in raw:
+    pattern = entry.get("listed_as")
+    listed = bool(re.search(pattern, text)) if pattern and text is not None else entry["model"] in (raw or "")
+    if listed:
         raise PriceReadError(
             f"{who}: the page {page['url']} lists this model again. Remove its 'carried' entry "
             f"from the config and read it from the page, so an old price never replaces a real one")
@@ -257,19 +272,62 @@ def _carried_row(page, entry, raw, read_date):
     }
 
 
-def read_prices(config, fetch_page, now):
-    """Fetch every page once and return all rows. Raises PriceReadError on any problem."""
+def _kept_rows(provider, name, last_rows, read_date):
+    """The last known rows of a model that could not be read today (its step rows too), with the price unchanged."""
+    out = []
+    for (prov, model), row in last_rows.items():
+        if prov != provider or not (model == name or model.startswith(f"{name} from ")):
+            continue
+        last = carried_from(row.get("how_read")) or row["read_date"]
+        out.append({**row, "read_date": read_date, "page_date_if_shown": "none",
+                    "how_read": KEPT_HOW_READ.format(date=last, today=read_date),
+                    "label": KEPT_LABEL.format(provider=provider, date=last, today=read_date)})
+    return out
+
+
+def read_prices(config, fetch_page, now, last_rows=None, report=None):
+    """Fetch every page once and return all rows. A page or a model that cannot be read keeps its last price
+    (last_rows maps (provider, model) to the newest earlier row) and is named in report. A problem with the config
+    or the run raises PriceReadError, and so does a day on which nothing at all could be read."""
     read_date = now().astimezone(timezone.utc).date().isoformat()
-    rows = []
+    last_rows = last_rows or {}
+    report = report if report is not None else []
+    rows, fresh = [], 0
     for page in config["pages"]:
+        provider = page["provider"]
         try:
-            raw = fetch_page(page["url"])
-        except PriceReadError:
-            raise
-        except Exception as err:
-            raise PriceReadError(f"{page['provider']}: could not fetch {page['url']}: {err}") from err
-        rows += _read_page(page, raw, read_date)
+            try:
+                raw = fetch_page(page["url"])
+            except Exception as err:
+                raise Unreadable(f"{provider}: could not fetch {page['url']}: {err}") from err
+            page_rows, failed = _read_page(page, raw, read_date)
+        except Unreadable as err:
+            page_rows = [_carried_row(page, entry, None, read_date) for entry in page.get("carried", [])]
+            failed = [(m["model"], str(err)) for m in page["models"]]
+        fresh += sum(1 for r in page_rows if not r["how_read"].startswith("Carried forward"))
+        rows += page_rows
+        for name, reason in failed:
+            kept = _kept_rows(provider, name, last_rows, read_date)
+            rows += kept
+            report.append(f"{provider} / {name}: {reason}" + ("" if kept else " (no earlier price to keep, so no row)"))
+    if not fresh:
+        raise PriceReadError("no price could be read from any page: " + "; ".join(report[:3]))
     return rows
+
+
+def last_rows_before(out_dir, read_date):
+    """Newest earlier row of each (provider, model) from the dated sheets in out_dir."""
+    found = {}
+    for path in sorted(Path(out_dir).glob("price-sheet-????-??-??.csv"), reverse=True):
+        if path.stem.removeprefix("price-sheet-") >= read_date:
+            continue
+        try:
+            with open(path, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    found.setdefault((row.get("provider") or "", row.get("model") or ""), row)
+        except (OSError, UnicodeDecodeError, csv.Error):
+            continue
+    return found
 
 
 def write_sheet(rows, out_dir):
@@ -296,7 +354,10 @@ def run(config_path, out_dir, fetch=fetch, now=_utc_now):
     if target.exists():
         raise PriceReadError(f"{target} already exists. The reader runs once a day; no request was made.")
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
-    rows = read_prices(config, fetch, lambda: started)
+    report = []
+    rows = read_prices(config, fetch, lambda: started, last_rows_before(out_dir, started.date().isoformat()), report)
+    for line in report:
+        print(f"NOT READABLE: {line}", file=sys.stderr)
     if now().astimezone(timezone.utc).date() != started.date():
         raise PriceReadError("the read crossed midnight UTC, so the rows would not share one date; run it again")
     return write_sheet(rows, out_dir)

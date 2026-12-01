@@ -1,6 +1,6 @@
-"""Run the daily job: prices, then GPU runs, then publish.
+"""Run the daily job: read the prices, then publish.
 
-    python3 -m harness.daily [--date YYYY-MM-DD] [--repo PATH] [--skip-gpu] [--skip-publish] [--dry-run]
+    python3 -m harness.daily [--date YYYY-MM-DD] [--repo PATH] [--skip-publish] [--dry-run]
 
 --date defaults to today's UTC date. Prices can only be read for that date.
 Every step reports its checks even when an earlier step failed. Publish always runs
@@ -183,20 +183,12 @@ def _prices(day, repo, env, fakes):
     return daily_prices.run(day, repo, reader)
 
 
-def _gpu(day, repo, env, fakes):
-    run = fakes.get("gpu")
-    if run is None:
-        from harness import daily_gpu
-        run = daily_gpu.run
-    return run(day, repo, env)
-
-
-def _publish(day, repo, env, fakes, price_result, gpu_result):
+def _publish(day, repo, env, fakes, price_result):
     publish = fakes.get("publish")
     if publish is None:
         from harness import publish as publish_module
         publish = publish_module.publish
-    return publish(day, repo, price_result, gpu_result, env)
+    return publish(day, repo, price_result, env)
 
 
 def _guarded(name, step):
@@ -208,7 +200,7 @@ def _guarded(name, step):
         return None, Check(name, FAIL, f"{type(e).__name__}: {e}")
 
 
-def run_day(day, repo, env, skip_gpu=False, skip_publish=False, fakes=None, out=None):
+def run_day(day, repo, env, skip_publish=False, fakes=None, out=None):
     """Return (all checks, PublishResult or None, the FAIL checks of steps that raised)."""
     fakes = fakes or {}
     checks, crashed = [], []
@@ -222,39 +214,33 @@ def run_day(day, repo, env, skip_gpu=False, skip_publish=False, fakes=None, out=
         price_result = PriceResult(day, daily_prices.sheet_path(day, repo),
                                    daily_prices.previous_sheet(day, repo), [failure])
 
-    gpu_result = None
-    if not skip_gpu:
-        gpu_result, failure = _guarded("gpu step", lambda: _gpu(day, repo, env, fakes))
-        checks += gpu_result.checks if gpu_result else [failure]
-        crashed += [failure] if failure else []
-
     published = None
     if not skip_publish:
         published, failure = _guarded(
-            "publish step", lambda: _publish(day, repo, env, fakes, price_result, gpu_result))
-        # publish hands back the price and gpu checks too, so only the ones it added are new here
+            "publish step", lambda: _publish(day, repo, env, fakes, price_result))
+        # publish hands back the price checks too, so only the ones it added are new here
         checks += [c for c in dict.fromkeys(published.checks if published else []) if c not in checks]
         checks.append(failure or Check("publish", PASS, ", ".join(published.pr_urls) or "no PR opened"))
         crashed += [failure] if failure else []
-        _notify(day, repo, env, fakes, checks, price_result, gpu_result, published, out or sys.stdout)
+        _notify(day, repo, env, fakes, checks, price_result, published, out or sys.stdout)
     return checks, published, crashed
 
 
 def _nothing_new(checks, published) -> bool:
-    """A rerun that found its pull request and reused today's prices and runs has nothing new to report."""
+    """A rerun that found its pull request and reused today's prices has nothing new to report."""
     if not (published and published.found):
         return False
-    reused = [c for c in checks if c.name in ("price read", "gpu runs")]
+    reused = [c for c in checks if c.name == "price read"]
     return bool(reused) and all(c.detail.startswith("already done") for c in reused)
 
 
-def _notify(day, repo, env, fakes, checks, price_result, gpu_result, published, out):
+def _notify(day, repo, env, fakes, checks, price_result, published, out):
     """Post the Slack summary. Nothing in here may change the exit code or raise."""
     if _nothing_new(checks, published):
         return
     try:
         notify = fakes.get("notify", slack_notify.notify_run)
-        notify(day, repo, env, checks, price_result, gpu_result, published, out)
+        notify(day, repo, env, checks, price_result, published, out)
     except Exception:
         pass
 
@@ -293,7 +279,6 @@ def _main(argv, out, env, fakes, runner) -> int:
     parser = argparse.ArgumentParser(prog="harness.daily", description=__doc__.splitlines()[0])
     parser.add_argument("--date", type=_day, default=None)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
-    parser.add_argument("--skip-gpu", action="store_true")
     parser.add_argument("--skip-publish", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     try:
@@ -305,9 +290,6 @@ def _main(argv, out, env, fakes, runner) -> int:
         env.update(load_env(env))
     except (OSError, UnicodeDecodeError) as e:
         return _stopped(args.date, f"The daily run did not start: cannot read the env file: {e}", env, runner, 2)
-    if is_dry_run(env):
-        # daily_gpu reads only "1", so every accepted spelling is passed on as "1".
-        env["HARNESS_DRY_RUN"] = "1"
     note = skipped_note(add_ssh_terms(env, runner, args.repo))
 
     def say(lines):
@@ -316,7 +298,7 @@ def _main(argv, out, env, fakes, runner) -> int:
     if not (args.dry_run or is_dry_run(env)) and not fakes.get("wait_for_network", wait_for_network)(env):
         say([f"No network after {wait_seconds(env)} seconds, the run goes on and its checks will fail"])
 
-    steps = [("prices", True), ("gpu", not args.skip_gpu), ("publish", not args.skip_publish)]
+    steps = [("prices", True), ("publish", not args.skip_publish)]
     if args.dry_run:
         say([f"daily run for {args.date}, repo {args.repo} (dry run, nothing executed)",
              *(f"  {name}: {'would run' if enabled else 'skipped'}" for name, enabled in steps),
@@ -325,8 +307,7 @@ def _main(argv, out, env, fakes, runner) -> int:
 
     try:
         with Lock(args.repo, env, runner):
-            checks, published, crashed = run_day(args.date, args.repo, env, args.skip_gpu,
-                                                 args.skip_publish, fakes, out)
+            checks, published, crashed = run_day(args.date, args.repo, env, args.skip_publish, fakes, out)
     except LockError as e:
         text = f"The daily run for {args.date} did not start: {e}."
         say([text])
@@ -338,7 +319,7 @@ def _main(argv, out, env, fakes, runner) -> int:
         lines.append(published.text)
     opened = bool(published and published.pr_urls)
     lines.append(f"{'draft ' if published.draft else ''}PR: {', '.join(published.pr_urls)}" if opened
-                 else "no PR opened")
+                 else f"no site PR today: {published.skipped}" if published and published.skipped else "no PR opened")
     if note:
         lines.append(note)
     say(lines)
@@ -347,7 +328,7 @@ def _main(argv, out, env, fakes, runner) -> int:
         write_report(args.date, "\n".join(lines) + "\n", env, runner, f"The {names} raised an error on {args.date}.")
     elif note:
         write_report(args.date, "\n".join(lines) + "\n", env, runner, "Some ssh words were left out of the privacy scrub.")
-    return 0 if opened else 1
+    return 0 if opened or (published and published.skipped) else 1
 
 
 def _join_names(names):

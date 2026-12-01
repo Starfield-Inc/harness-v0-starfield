@@ -10,7 +10,7 @@ python3 -m harness.price_reader
 
 It needs only the Python standard library. Options: `--config` (default `prices/sources.json`) and `--out-dir` (default `data/prices`).
 
-Run it once a day. It sends one request per page, with no retry and no crawling. There are 10 page addresses for 30 models, plus 2 carried-forward Mistral rows (see below), so a sheet has 32 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
+Run it once a day. It sends one request per page, with no retry and no crawling. There are 10 page addresses for 29 models, plus 2 carried-forward Mistral rows (see below), and Google adds a row for each scheduled price change shown on its page, so a sheet has about 33 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
 
 The User-Agent names the project and gives a contact address.
 
@@ -45,30 +45,60 @@ A carried row is valid only while the model is absent from the page. If the page
 
 When a provider adds or drops a model, the `same rows` check fails unless the change is listed in `prices/row-changes.json` for that sheet's date. The 2026-11-02 entry lists the new Mistral Large 4 row.
 
+## Rows the reader cannot read
+
+A page or a model that cannot be read does not stop the run. The reader keeps the last known price of each unreadable row and writes the sheet. The kept row has the same 10 columns:
+
+- `read_date` is today.
+- The prices are the ones of the last read. The reader takes them from the newest earlier sheet in the same folder.
+- `how_read` is "Kept from the D read, page not readable on D2".
+- `label` is "published by X, last read on D, not readable on D2". D is the date of the last real read, so it stays the same for as long as the page stays unreadable.
+
+The reader prints one line `NOT READABLE: provider / model: reason` to standard error for each such row, and the daily job lists them in the FLAG check `unreadable rows`. The check `carried rows` flags them too, and the check `stale rows` flags a row that has not been read for 7 days or more. A kept row never counts as a price change.
+
+A model that has no earlier row, because it is new, gets no row. The line says "no earlier price to keep, so no row".
+
+These cases are unreadable rows: a page cannot be fetched (network error or HTTP error), the unit check fails, a required page date is missing (all models of that page), a model is not found on its page, a price is not found or is not a number, a price is zero or below, the input price is above the output price, or a scheduled change on the page is incomplete.
+
 ## What makes the run fail
 
-Any of these stops the run with a message that names the provider and the model, and writes no file:
+These stop the run with a message that names the provider and the model, and write no file:
 
-- a page cannot be fetched (network error or HTTP error);
-- a model is not found on its page;
-- a price is not found or is not a number;
-- a price is zero or below;
-- the input price is above the output price;
-- the unit check fails or the config names an unknown unit;
-- a page date pattern is set, `page_date_optional` is not set, and the page has no date;
+- not one price could be read from any page;
+- the config names an unknown unit or mode, or a model has both or neither of `anchor` and `anchors`;
 - a carried entry has no `carried_from` date (or no model, price, source or reason);
-- a carried model is on the page again;
+- a carried model is on the page again (a carried entry may set `listed_as`, a pattern searched in the page text, when the model name also appears in a menu on the page);
 - the run crosses midnight UTC, so the rows would not share one date.
 
-The reader never guesses and never copies a value from an older file. The only old values on a sheet are the carried rows, which come from the config and say so in their label. If one provider's page changes layout, the whole run fails and the config for that provider has to be fixed by a person.
+The reader never guesses a price. The only old values on a sheet are the carried rows, which come from the config, and the kept rows, which come from the last sheet. Both say so in their label. If a provider's page changes layout, its rows are kept at their last price, the daily job flags them, and a person has to fix the config for that provider.
 
 ## Tests
 
-`python3 -m unittest tests.test_price_reader` runs without network. It uses small hand-written snippets in `tests/fixtures/price_reader/`, and one saved provider page: `mistral_pricing_2026-11-02.md`, the Mistral Markdown page as served on 2 Nov 2026. The Mistral tests run the real Mistral block of `prices/sources.json` against it. A test also checks that `prices/sources.json` covers the 31 models of `price-sheet-2026-10-20.csv`, with the same provider, model and page address, apart from the 2 Nov 2026 Mistral changes.
+`python3 -m unittest tests.test_price_reader` runs without network. It uses small hand-written snippets in `tests/fixtures/price_reader/`, and one saved provider page: `mistral_pricing_2026-12-01.html`, a cut-down copy of the Mistral pricing page as served on 1 Dec 2026. The Mistral tests run the real Mistral block of `prices/sources.json` against it. A test also checks that `prices/sources.json` covers the models of `price-sheet-2026-10-20.csv`, with the same provider, model and page address, apart from the later Mistral changes and the removal of grok-build-0.1 from the xAI page.
 
 ## Limits
 
 - A script read is only as good as the pattern. A pattern could match the wrong table if a page is redesigned in a way that keeps the same words. Compare each new sheet with the last one and look at any price that changed.
 - Pages that need JavaScript to show prices are not supported. A headless browser (Playwright) is not used. All 10 pages return their prices in the HTML that a plain request gets.
 - Only the Standard price for short prompts is read. Cached, batch, priority and long-prompt prices are not.
-- Check each provider's terms of use for scripted reads before you run this on a schedule.
+- Check each provider's terms of use for scripted reads before you run this on a schedule. See the next section.
+
+## Terms of use check (1 Dec 2026)
+
+Each pricing page was checked once for robots rules and for terms about automated reads and about copying. This is research for a person to read, not legal advice. The job reads each page once a day with one plain request, names itself in the User-Agent, and publishes only the price numbers with the source page named and linked.
+
+No provider's robots.txt blocks its pricing page. No terms clearly forbid the read. The verdicts:
+
+| Provider | Verdict | Why |
+|---|---|---|
+| Google | Allowed | Its terms forbid automated access only when it ignores robots.txt, and robots.txt allows the page. |
+| Together AI | Allowed | No clause on bots, scraping or copying the site. A clause bars benchmarking of the Services, which is about the Services, not the price page. |
+| Anthropic | Unclear | The consumer terms bar access to the Services "through automated or non-human means". They do not say whether a public pricing page counts. |
+| OpenAI | Unclear | The terms bar programmatic extraction of data from the Services, and say Services include documentation and websites. They bind account holders. |
+| Mistral | Unclear | The commercial terms bar extracting content from the Mistral products. The documentation is defined separately. |
+| Groq | Unclear | The website terms bar scraping, but say they do not apply to GroqCloud. The console docs may count as either. |
+| DeepInfra | Unclear | No bot clause. A general clause bars copying and reproducing the provider's property. |
+| xAI | Unclear | The current terms could not be opened (HTTP 403). Older versions mention bots. |
+| Fireworks | Unclear | The terms PDF could not be read. A summary mentions a ban on benchmarking the Service. |
+
+The owner decides what to do with the unclear ones. Choices: ask the provider in writing for permission and keep the reply, read that page by hand, or publish only the numbers with a link back and no copied text. Until the owner decides, the job keeps reading them.

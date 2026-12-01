@@ -7,7 +7,7 @@ from unittest import mock
 
 from harness import slack_notify as s
 from harness.checks import Check, FAIL, FLAG, PASS
-from harness.daily_types import GpuResult, PriceResult, PublishResult
+from harness.daily_types import PriceResult, PublishResult
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEED29, SPEED30 = (ROOT / "data/speed" / f"speed-2026-10-{d}.csv" for d in (29, 30))
@@ -37,15 +37,14 @@ class Base(unittest.TestCase):
 
 
 class RunMessageTest(Base):
-    def build(self, checks=(), pr_urls=(), draft=False, speed=SPEED30, prices=(PRICE30, PRICE29)):
-        return s.build_run_message(date(2026, 10, 30), list(checks), prices[0], prices[1], speed,
-                                   [SPEED29], list(pr_urls), draft)
+    def build(self, checks=(), pr_urls=(), draft=False, prices=(PRICE30, PRICE29)):
+        return s.build_run_message(date(2026, 10, 30), list(checks), prices[0], prices[1], list(pr_urls), draft)
 
     def test_real_files(self):
         text = self.build(pr_urls=["https://github.com/Starfield-Inc/site/pull/12"])
         lines = text.split("\n")
         self.assertEqual(lines[0], "*Model Watch daily run, 30 Oct 2026*")
-        self.assertIn(QWEN, lines)
+        self.assertNotIn("output tokens/s", text)
         self.assertIn("• No price changed since 29 Oct 2026.", lines)
         self.assertIn("All checks passed", lines)
         self.assertIn("• <https://github.com/Starfield-Inc/site/pull/12|PR #12>", lines)
@@ -74,12 +73,6 @@ class RunMessageTest(Base):
         self.assertIn("    • A m: output $2 to $5", text)
         self.assertNotIn("more", text)
 
-    def test_gpu_data_missing(self):
-        text = self.build(speed=None)
-        self.assertIn("• No speed data today: the GPU step did not produce a summary.", text)
-        self.assertIn("• No price changed since 29 Oct 2026.", text)
-        self.assertNotIn("output tokens/s", text)
-
     def test_price_sheet_missing(self):
         text = self.build(prices=(self.tmp / "none.csv", self.tmp / "none2.csv"))
         self.assertIn("• No price sheet for today.", text)
@@ -94,9 +87,9 @@ class RunMessageTest(Base):
         self.assertNotIn("All checks passed", text)
 
     def test_flagged_checks(self):
-        text = self.build([Check("speed band", FLAG, "moved 3 percent"), Check("ok", PASS, "")])
+        text = self.build([Check("price band", FLAG, "moved 3 percent"), Check("ok", PASS, "")])
         self.assertIn("Flagged for a look (1):", text)
-        self.assertIn("• speed band: moved 3 percent", text)
+        self.assertIn("• price band: moved 3 percent", text)
         self.assertNotIn("All checks passed", text)
         self.assertNotIn("Failed", text)
 
@@ -220,10 +213,10 @@ class MainTest(Base):
 
     def test_private_term_is_scrubbed_before_posting(self):
         env = {"SLACK_WEBHOOK_URL_TEST": HOOK, "HARNESS_PRIVATE_TERMS": "gpubox7"}
-        argv = ["run", "--day", "2026-10-30", "--check", "fail|gpu step|ssh to gpubox7 timed out"]
+        argv = ["run", "--day", "2026-10-30", "--check", "fail|price read|ssh to gpubox7 timed out"]
         _, out, post = self.run_main(env, argv)
         sent = post.call_args.args[1]["text"]
-        self.assertIn("gpu step", sent)
+        self.assertIn("price read", sent)
         self.assertNotIn("gpubox7", sent)
         self.assertNotIn("SECRET123", sent + out)
 
@@ -236,24 +229,19 @@ class MainTest(Base):
 class NotifyRunTest(Base):
     def setUp(self):
         super().setUp()
-        (self.tmp / "data/speed").mkdir(parents=True)
-        for src in (SPEED29, SPEED30):
-            (self.tmp / "data/speed" / src.name).write_text(src.read_text())
         self.price = PriceResult(date(2026, 10, 30), PRICE30, PRICE29, [])
-        self.gpu = GpuResult(date(2026, 10, 30), [], self.tmp / "data/speed" / SPEED30.name, [])
         self.published = PublishResult("abc", ["https://github.com/o/r/pull/9"], False)
 
-    def notify(self, env, price=None, gpu="default", published="default"):
+    def notify(self, env, price=None, published="default"):
         out = io.StringIO()
         with mock.patch.object(s, "post") as post:
             s.notify_run(date(2026, 10, 30), self.tmp, env, [], price or self.price,
-                         self.gpu if gpu == "default" else gpu,
                          self.published if published == "default" else published, out)
         return post, out.getvalue()
 
-    def test_posts_with_earlier_speed_files_found_in_the_repo(self):
+    def test_posts_the_price_line_and_the_pr_link(self):
         post, _ = self.notify({"SLACK_WEBHOOK_URL_TEST": HOOK})
-        self.assertIn(QWEN, post.call_args.args[1]["text"])
+        self.assertIn("• No price changed since 29 Oct 2026.", post.call_args.args[1]["text"])
         self.assertIn("PR #9", post.call_args.args[1]["text"])
 
     def test_dry_run_prints_and_posts_nothing(self):
@@ -261,9 +249,9 @@ class NotifyRunTest(Base):
         post.assert_not_called()
         self.assertIn("*Model Watch daily run, 30 Oct 2026*", out)
 
-    def test_gpu_step_failed(self):
-        post, _ = self.notify({"SLACK_WEBHOOK_URL_TEST": HOOK}, gpu=None, published=None)
-        self.assertIn("No speed data today", post.call_args.args[1]["text"])
+    def test_no_publish_result_says_no_pull_request(self):
+        post, _ = self.notify({"SLACK_WEBHOOK_URL_TEST": HOOK}, published=None)
+        self.assertIn("No pull request was opened.", post.call_args.args[1]["text"])
 
     def test_never_raises(self):
         post, out = self.notify({"SLACK_WEBHOOK_URL_TEST": HOOK}, price=object())
@@ -271,7 +259,7 @@ class NotifyRunTest(Base):
         self.assertEqual(out, "Slack message failed: AttributeError\n")
         with mock.patch.object(s, "post", side_effect=OSError(HOOK)):
             s.notify_run(date(2026, 10, 30), self.tmp, {"SLACK_WEBHOOK_URL_TEST": HOOK}, [], self.price,
-                         self.gpu, self.published, io.StringIO())
+                         self.published, io.StringIO())
 
 
 if __name__ == "__main__":

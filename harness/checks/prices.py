@@ -3,6 +3,7 @@ import csv
 import json
 import re
 from collections import Counter
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -112,8 +113,26 @@ def _carried_rows(today, prev):
     carried = [f"{_key(r)} carried from {d}" for r in today["rows"] if (d := carried_from(r.get("how_read")))]
     if carried:
         return Check("carried rows", FLAG,
-                     "not on the provider's page, price from an earlier read: " + "; ".join(carried))
+                     "not read today, price from an earlier read: " + "; ".join(carried))
     return Check("carried rows", PASS, "every row was read from its page today")
+
+
+STALE_DAYS = 7
+
+
+def _stale_rows(today, prev):
+    """A row the reader could not read keeps its last price. After STALE_DAYS days that is a problem for a person."""
+    m = FILE_DATE.fullmatch(today["path"].name)
+    if not m:
+        return Check("stale rows", PASS, "no read date to compare with")
+    day, stale = date.fromisoformat(m.group(1)), []
+    for r in today["rows"]:
+        last = carried_from(r.get("how_read"))
+        if last and (day - date.fromisoformat(last)).days >= STALE_DAYS:
+            stale.append(f"{_key(r)} last read on {last}")
+    if stale:
+        return Check("stale rows", FLAG, f"not read for {STALE_DAYS} days or more: " + "; ".join(stale))
+    return Check("stale rows", PASS, f"no row is older than {STALE_DAYS} days")
 
 
 def _page_dates(today, prev):
@@ -181,12 +200,13 @@ RULES = [
     (_prices_present, ("today",)),
     (_labels, ("today",)),
     (_carried_rows, ("today",)),
+    (_stale_rows, ("today",)),
     (_page_dates, ("today", "prev")),
     (_price_changes, ("today", "prev")),
 ]
 RULE_NAMES = {_columns: "columns", _read_date: "read date", _row_count: "row count",
               _same_rows: "same rows", _prices_present: "prices present",
-              _labels: "labels", _carried_rows: "carried rows",
+              _labels: "labels", _carried_rows: "carried rows", _stale_rows: "stale rows",
               _page_dates: "page dates", _price_changes: "price changes"}
 
 

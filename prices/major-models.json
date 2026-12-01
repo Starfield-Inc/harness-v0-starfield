@@ -1,0 +1,21 @@
+{
+  "_about": "The major models. A price change or a row added or removed here opens a site pull request. Old rows stay in the dated sheets. A model is major when it is a flagship or mid tier model of OpenAI, Anthropic, Google or xAI, or a model of a major open-weight family (Mistral Large, DeepSeek, Qwen, Moonshot Kimi, Meta Llama) with a readable first-party or main host price. Small tiers are not listed.",
+  "models": [
+    {"provider": "Anthropic", "model": "Claude Fable 5.1"},
+    {"provider": "Anthropic", "model": "Claude Opus 5.5"},
+    {"provider": "Anthropic", "model": "Claude Sonnet 5.5"},
+    {"provider": "OpenAI", "model": "gpt-6-astra"},
+    {"provider": "OpenAI", "model": "gpt-6.1-sol"},
+    {"provider": "OpenAI", "model": "gpt-6-sol"},
+    {"provider": "Google", "model": "gemini-4-argon (Standard)"},
+    {"provider": "Google", "model": "gemini-3.1-pro-preview (prompts up to 200k)"},
+    {"provider": "Google", "model": "gemini-3.8-flash"},
+    {"provider": "xAI", "model": "grok-4.7"},
+    {"provider": "xAI", "model": "grok-4.3"},
+    {"provider": "Mistral", "model": "Mistral Large 4"},
+    {"provider": "Together AI", "model": "DeepSeek V4 Pro 0813"},
+    {"provider": "Together AI", "model": "Kimi K3"},
+    {"provider": "Fireworks", "model": "Kimi K3 (Standard)"},
+    {"provider": "DeepInfra", "model": "Llama-3.3-70B-Instruct-Turbo"}
+  ]
+}

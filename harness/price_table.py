@@ -17,7 +17,7 @@ COLUMNS = [
 MEASURED_LABEL = "measured by Starfield"
 PUBLISHED_PREFIX = "published by "
 STEP_ROW = re.compile(r"^(.+) from (\d{4}-\d{2}-\d{2})$")
-CARRIED_NOTE = re.compile(r".+ (is|are) no longer on .+'s pricing page\. The prices? shown (is|are) the ones? read on .+\.")
+CARRIED_NOTE = re.compile(r".+ (is|are) (no longer on|not readable on) .+'s pricing page( today)?\. The prices? shown (is|are) the ones? read on .+\.")
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 DEFAULT_MAIN_MODELS = Path(__file__).resolve().parent.parent / "prices" / "main-models.json"
 TABLE_HEAD = (
@@ -104,6 +104,7 @@ def read_sheet(path):
             "input": parse_price(rec["input_usd_per_1m"], where + " input"),
             "output": parse_price(rec["output_usd_per_1m"], where + " output"),
             "label": label, "carried_from": carried_from(rec["how_read"]),
+            "kept": (rec["how_read"] or "").startswith("Kept from"),
         })
     return date, rows
 
@@ -132,6 +133,8 @@ def split_steps(rows, path_name):
 
 
 def change_text(row, before):
+    if row["carried_from"] and row.get("kept"):
+        return f"kept from {fmt_day(datetime.date.fromisoformat(row['carried_from']))}, page not readable today"
     if row["carried_from"]:
         return f"carried forward from {fmt_day(datetime.date.fromisoformat(row['carried_from']))}"
     if before is None:
@@ -166,11 +169,12 @@ def carried_notes(rows):
     groups = {}
     for r in rows:
         if r["carried_from"]:
-            groups.setdefault((r["provider"], r["carried_from"]), []).append(r["model"])
+            groups.setdefault((r["provider"], r["carried_from"], bool(r.get("kept"))), []).append(r["model"])
     notes = []
-    for (provider, day), models in groups.items():
+    for (provider, day, kept), models in groups.items():
         one = len(models) == 1
-        notes.append(f"{join_words(models)} {'is' if one else 'are'} no longer on {provider}'s pricing page. "
+        where = f"not readable on {provider}'s pricing page today" if kept else f"no longer on {provider}'s pricing page"
+        notes.append(f"{join_words(models)} {'is' if one else 'are'} {where}. "
                      f"The {'price shown is the one' if one else 'prices shown are the ones'} read on "
                      f"{fmt_day(datetime.date.fromisoformat(day))}.")
     return notes

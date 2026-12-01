@@ -34,7 +34,7 @@ This is not a ranking. The models stop at different lengths, so compare the toke
 - [`docs/methodology.md`](docs/methodology.md): how Model Watch measures things, in plain English. It marks what is done and what is planned.
 - [`docs/spec.md`](docs/spec.md): the method in detail: models, engines and versions, metrics, run rules, sources, charts and CSV columns.
 - [`docs/findings-2026-10-28.md`](docs/findings-2026-10-28.md): what the first three runs showed, and what they do not show.
-- [`docs/daily-job.md`](docs/daily-job.md): what the daily job does, the checks it runs, and how to schedule it.
+- [`docs/daily-job.md`](docs/daily-job.md): what the daily job does, the checks it runs, and how to schedule it. Since 1 Dec 2026 the daily job reads public price pages only. It runs no model and uses no GPU. The speed data from October and early November stays in `data/speed/`.
 - [`data/prices/`](data/prices/): the dated price sheets. [`data/speed/`](data/speed/): one summary row per model.
 - [`results/`](results/): raw run files, each run with its CSV and run record.
 - [`charts/`](charts/): one folder per read date, for example `charts/2026-10-20/`. See [`docs/chart.md`](docs/chart.md).
@@ -45,7 +45,6 @@ This is not a ranking. The models stop at different lengths, so compare the toke
   - `vllm_run.py` runs `vllm bench serve` and writes a CSV. See [`docs/vllm-run.md`](docs/vllm-run.md).
   - `llama_run.py` runs `llama-bench` and writes a separate CSV. See [`docs/llama-run.md`](docs/llama-run.md).
   - `run_record.py` records the hardware, engine, model and settings. See [`docs/run-record.md`](docs/run-record.md).
-  - `speed_summary.py` builds the one-row-per-model summary.
   - `chart.py` builds the charts.
 - [`tests/`](tests/): unit tests that run without a GPU.
 

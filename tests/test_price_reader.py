@@ -16,7 +16,6 @@ COLUMNS = [
     "source_url", "page_date_if_shown", "how_read", "label",
 ]
 URL = "https://example.test/prices"
-MISTRAL_MD = "https://docs.mistral.ai/inference/pricing.md"
 MISTRAL_HTML = "https://docs.mistral.ai/inference/pricing"
 CARRIED_HOW_READ = "Carried forward from the 2026-10-30 read, no longer on the provider's page"
 TABLE = r"\|\s*\$(?P<input>[\d.]+)\s*\|\s*\$[\d.]+\s*\|\s*\$(?P<output>[\d.]+)"
@@ -67,9 +66,15 @@ def NOW():
     return datetime(2026, 10, 28, 9, 30, tzinfo=timezone.utc)
 
 
-def read(cfg=None, html=None):
+def read(cfg=None, html=None, last_rows=None, report=None):
     fetch = fetcher({URL: html if html is not None else page("good")})
-    return pr.read_prices(cfg or config(), fetch, NOW), fetch
+    return pr.read_prices(cfg or config(), fetch, NOW, last_rows, report), fetch
+
+
+def last_row(model, price_in="1", price_out="2", read_date="2026-10-27", how_read="Script: page text", provider="Acme"):
+    return {"read_date": read_date, "provider": provider, "model": model, "input_usd_per_1m": price_in,
+            "output_usd_per_1m": price_out, "unit": pr.UNIT_TEXT, "source_url": URL,
+            "page_date_if_shown": "2026-10-20", "how_read": how_read, "label": f"published by {provider}"}
 
 
 class ParseTests(unittest.TestCase):
@@ -132,13 +137,13 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(fetch.calls, [URL])
 
     def test_missing_model_names_provider_and_model(self):
-        cfg = config()
+        cfg, report = config(), []
         cfg["pages"][0]["models"][0]["anchor"] = "no-such-model |"
-        with self.assertRaises(pr.PriceReadError) as ctx:
-            read(cfg)
-        self.assertIn("Acme", str(ctx.exception))
-        self.assertIn("alpha-1", str(ctx.exception))
-        self.assertIn("not found", str(ctx.exception))
+        rows, _ = read(cfg, report=report)
+        self.assertEqual([r["model"] for r in rows if r["model"].startswith("alpha")], [])
+        self.assertEqual(len(report), 1)
+        for word in ("Acme", "alpha-1", "not found", "no earlier price to keep"):
+            self.assertIn(word, report[0])
 
     def test_unparsable_price_is_refused(self):
         with self.assertRaises(pr.PriceReadError) as ctx:
@@ -179,10 +184,10 @@ class ParseTests(unittest.TestCase):
         self.assertIn("usd_per_token", str(ctx.exception))
 
     def test_step_with_different_dates_is_refused(self):
-        html = page("good").replace("$20.00 starting December 1", "$20.00 starting December 2")
-        with self.assertRaises(pr.PriceReadError) as ctx:
-            read(html=html)
-        self.assertIn("gemma-9", str(ctx.exception))
+        html, report = page("good").replace("$20.00 starting December 1", "$20.00 starting December 2"), []
+        read(html=html, report=report)
+        self.assertEqual(len(report), 1)
+        self.assertIn("gemma-9", report[0])
 
     def test_page_that_cannot_be_fetched_is_refused(self):
         fetch = fetcher({URL: pr.PriceReadError("Acme: could not fetch " + URL)})
@@ -263,8 +268,10 @@ class NeighbourBoundaryTests(unittest.TestCase):
         self.md = (FIX / "neighbours_new_layout.md").read_text(encoding="utf-8")
 
     def test_price_missing_from_a_block_is_not_taken_from_the_next_model(self):
-        with self.assertRaisesRegex(pr.PriceReadError, "Acme / model-one: output price not found"):
-            read(neighbours_config(), self.md)
+        report = []
+        read(neighbours_config(), self.md, report=report)
+        self.assertEqual(len(report), 1)
+        self.assertIn("Acme / model-one: output price not found", report[0])
 
     def test_next_models_scheduled_change_is_not_read_as_this_models(self):
         md = self.md.replace("* $1.00\n---\n", "* $1.00\n---\n* Output price\n* Not available\n* $2.00\n---\n", 1)
@@ -303,40 +310,41 @@ def mistral_config():
 
 
 def mistral_page():
-    return (FIX / "mistral_pricing_2026-11-02.md").read_text(encoding="utf-8")
+    return (FIX / "mistral_pricing_2026-12-01.html").read_text(encoding="utf-8")
 
 
 def read_mistral(cfg=None, md=None):
-    fetch = fetcher({MISTRAL_MD: md if md is not None else mistral_page()})
+    fetch = fetcher({MISTRAL_HTML: md if md is not None else mistral_page()})
     return pr.read_prices(cfg or mistral_config(), fetch, lambda: datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc))
 
 
-class MistralMarkdownTests(unittest.TestCase):
-    """The Mistral block of prices/sources.json against the page saved on 2 Nov 2026."""
+class MistralPageTests(unittest.TestCase):
+    """The Mistral block of prices/sources.json against the page saved on 1 Dec 2026."""
 
-    def test_reads_small_4_and_large_4_from_the_markdown_page(self):
+    def test_reads_small_4_and_large_4_from_the_page_text(self):
         rows = {r["model"]: r for r in read_mistral()}
         self.assertEqual((rows["Mistral Small 4"]["input_usd_per_1m"], rows["Mistral Small 4"]["output_usd_per_1m"]),
                          ("0.15", "0.6"))
         self.assertEqual((rows["Mistral Large 4"]["input_usd_per_1m"], rows["Mistral Large 4"]["output_usd_per_1m"]),
                          ("0.7", "2.1"))
         for name in ("Mistral Small 4", "Mistral Large 4"):
-            self.assertEqual(rows[name]["how_read"], "Script: page markdown")
-            self.assertEqual(rows[name]["source_url"], MISTRAL_MD)
+            self.assertEqual(rows[name]["how_read"], "Script: page text")
+            self.assertEqual(rows[name]["source_url"], MISTRAL_HTML)
             self.assertEqual(rows[name]["label"], "published by Mistral")
 
     def test_missing_anchor_stops_the_read(self):
-        md = mistral_page().replace("[Mistral Large 4]", "[Mistral Large 4.1]")
-        with self.assertRaises(pr.PriceReadError) as ctx:
-            read_mistral(md=md)
-        self.assertIn("Mistral Large 4", str(ctx.exception))
-        self.assertIn("not found", str(ctx.exception))
+        md, report = mistral_page().replace("<td>Mistral Large 4</td>", "<td>Mistral Large 4.1</td>"), []
+        rows = pr.read_prices(mistral_config(), fetcher({MISTRAL_HTML: md}), NOW, report=report)
+        self.assertNotIn("Mistral Large 4", [r["model"] for r in rows])
+        self.assertEqual(len(report), 1)
+        self.assertIn("Mistral Large 4", report[0])
+        self.assertIn("not found", report[0])
 
     def test_unparsable_price_stops_the_read(self):
-        md = mistral_page().replace("Input $0.7 /M Tokens", "Input $ask /M Tokens")
-        with self.assertRaises(pr.PriceReadError) as ctx:
-            read_mistral(md=md)
-        self.assertIn("Mistral Large 4", str(ctx.exception))
+        md, report = mistral_page().replace("<td>$0.7</td>", "<td>$ask</td>"), []
+        pr.read_prices(mistral_config(), fetcher({MISTRAL_HTML: md}), NOW, report=report)
+        self.assertEqual(len(report), 1)
+        self.assertIn("Mistral Large 4", report[0])
 
     def test_carried_rows_keep_the_last_read_price_and_say_so(self):
         rows = {r["model"]: r for r in read_mistral()}
@@ -355,8 +363,12 @@ class MistralMarkdownTests(unittest.TestCase):
             self.assertEqual(pr.carried_from(row["how_read"]), "2026-10-30")
         self.assertIsNone(pr.carried_from(rows["Mistral Small 4"]["how_read"]))
 
+    def test_a_carried_model_named_only_in_the_side_menu_is_still_carried(self):
+        rows = {r["model"]: r for r in read_mistral()}
+        self.assertEqual(rows["Mistral Large 3"]["how_read"], CARRIED_HOW_READ)
+
     def test_carried_model_back_on_the_page_stops_the_read(self):
-        md = mistral_page() + "| [Mistral Large 3](/models/x) | `x` | Input $0.5 /M Tokens<br>Output $1.5 /M Tokens |\n"
+        md = mistral_page().replace("<tr><td>Ministral 3 (14B)", "<tr><td>Mistral Large 3</td><td>$0.5</td><td>-</td><td>$1.5</td></tr><tr><td>Ministral 3 (14B)")
         with self.assertRaises(pr.PriceReadError) as ctx:
             read_mistral(md=md)
         self.assertIn("Mistral Large 3", str(ctx.exception))
@@ -382,7 +394,10 @@ class WriteTests(unittest.TestCase):
         self.sheets.mkdir()
 
     def run_reader(self, pages, now=NOW):
-        return pr.run(self.cfg_path, self.sheets, fetch=fetcher(pages), now=now)
+        import contextlib, io
+        self.stderr = io.StringIO()
+        with contextlib.redirect_stderr(self.stderr):
+            return pr.run(self.cfg_path, self.sheets, fetch=fetcher(pages), now=now)
 
     def test_writes_dated_file_with_header_and_rows(self):
         path = self.run_reader({URL: page("good")})
@@ -394,23 +409,63 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual({r["read_date"] for r in rows}, {"2026-10-28"})
 
-    def test_nothing_is_written_when_a_model_is_missing(self):
-        html = page("good").replace("alpha-1", "alpha-9")
-        with self.assertRaises(pr.PriceReadError):
-            self.run_reader({URL: html})
-        self.assertEqual(list(self.sheets.iterdir()), [])
-
-    def test_nothing_is_written_when_a_later_page_fails(self):
+    def two_pages(self):
         cfg = config()
         second = copy.deepcopy(cfg["pages"][0])
         second["provider"] = "Other"
         second["url"] = "https://example.test/other"
         cfg["pages"].append(second)
         self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-        pages = {URL: page("good"), second["url"]: pr.PriceReadError("Other: could not fetch")}
-        with self.assertRaises(pr.PriceReadError):
-            self.run_reader(pages)
+        return second["url"]
+
+    def earlier_sheet(self, day, rows):
+        with open(self.sheets / f"price-sheet-{day}.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+
+    def test_nothing_is_written_when_no_page_can_be_read(self):
+        html = page("good").replace("alpha-1", "alpha-9")
+        cfg = config()
+        cfg["pages"][0]["models"] = cfg["pages"][0]["models"][:1]
+        self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        with self.assertRaises(pr.PriceReadError) as ctx:
+            self.run_reader({URL: html})
+        self.assertIn("no price could be read", str(ctx.exception))
         self.assertEqual(list(self.sheets.iterdir()), [])
+
+    def test_a_page_that_fails_keeps_its_last_prices_and_the_sheet_is_still_written(self):
+        other = self.two_pages()
+        self.earlier_sheet("2026-10-27", [
+            last_row("alpha-1", "9", "10", provider="Other", read_date="2026-10-20"),
+            last_row("alpha-1", "1", "2", read_date="2026-10-27")])
+        path = self.run_reader({URL: page("good"), other: pr.PriceReadError("Other: could not fetch")})
+        with open(path, newline="", encoding="utf-8") as f:
+            rows = {(r["provider"], r["model"]): r for r in csv.DictReader(f)}
+        kept = rows[("Other", "alpha-1")]
+        self.assertEqual((kept["input_usd_per_1m"], kept["output_usd_per_1m"]), ("9", "10"))
+        self.assertEqual(kept["read_date"], "2026-10-28")
+        self.assertEqual(kept["label"], "published by Other, last read on 2026-10-20, not readable on 2026-10-28")
+        self.assertEqual(kept["how_read"], "Kept from the 2026-10-20 read, page not readable on 2026-10-28")
+        self.assertEqual(list(kept), COLUMNS)
+        self.assertEqual(rows[("Acme", "alpha-1")]["how_read"], "Script: page text")
+
+    def test_a_row_kept_for_days_keeps_the_date_of_its_last_real_read(self):
+        other = self.two_pages()
+        self.earlier_sheet("2026-10-27", [
+            last_row("alpha-1", "9", "10", provider="Other", read_date="2026-10-27",
+                     how_read="Kept from the 2026-10-20 read, page not readable on 2026-10-27")])
+        path = self.run_reader({URL: page("good"), other: pr.PriceReadError("x")})
+        with open(path, newline="", encoding="utf-8") as f:
+            kept = next(r for r in csv.DictReader(f) if r["provider"] == "Other" and r["model"] == "alpha-1")
+        self.assertIn("last read on 2026-10-20, not readable on 2026-10-28", kept["label"])
+
+    def test_the_reason_is_printed_for_each_unreadable_row(self):
+        other = self.two_pages()
+        self.run_reader({URL: page("good"), other: pr.PriceReadError("Other: could not fetch")})
+        lines = self.stderr.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(line.startswith("NOT READABLE: Other / ") for line in lines))
 
     def test_two_read_dates_in_one_file_are_refused(self):
         rows, _ = read()
@@ -442,14 +497,16 @@ class RepoConfigTests(unittest.TestCase):
     def setUp(self):
         self.cfg = json.loads((ROOT / "prices" / "sources.json").read_text(encoding="utf-8"))
 
-    def test_sources_cover_the_31_models_of_the_20_oct_sheet(self):
+    def test_sources_cover_the_models_of_the_20_oct_sheet(self):
         with open(SHEET_1020, newline="", encoding="utf-8") as f:
             sheet = list(csv.DictReader(f))
         self.assertEqual(len(sheet), 31)
         want = [(r["provider"], r["model"], r["source_url"]) for r in sheet]
-        # On 2 Nov 2026 Mistral moved Small 4 to its markdown page, added Large 4 and dropped two models.
-        want = [(p, m, MISTRAL_MD if m == "Mistral Small 4" else u) for p, m, u in want]
-        want.append(("Mistral", "Mistral Large 4", MISTRAL_MD))
+        # On 2 Nov 2026 Mistral added Large 4 and dropped two models. On 1 Dec 2026 its table was read from the
+        # page text again, and xAI no longer listed grok-build-0.1.
+        want = [(p, m, MISTRAL_HTML if m == "Mistral Small 4" else u) for p, m, u in want
+                if m != "grok-build-0.1"]
+        want.append(("Mistral", "Mistral Large 4", MISTRAL_HTML))
         got = [(p["provider"], m["model"], p["url"]) for p in self.cfg["pages"] for m in p["models"]]
         got += [(p["provider"], c["model"], c["source_url"])
                 for p in self.cfg["pages"] for c in p.get("carried", [])]

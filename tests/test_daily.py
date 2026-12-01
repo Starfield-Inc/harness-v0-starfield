@@ -14,7 +14,7 @@ from unittest import mock
 
 from harness import daily, daily_prices
 from harness.checks import Check, FAIL, PASS
-from harness.daily_types import GpuResult, PublishResult
+from harness.daily_types import PublishResult
 
 DAY = date(2026, 10, 31)
 REAL_UTC_TODAY = daily.utc_today
@@ -59,17 +59,9 @@ class Case(unittest.TestCase):
         print("FAILED, no file written: page changed", file=sys.stderr)
         return 1
 
-    def gpu(self, day, repo, env):
-        self.calls.append("gpu")
-        return GpuResult(day, [], None, [Check("gpu runs", PASS, "ok")])
-
-    def gpu_fail(self, day, repo, env):
-        self.calls.append("gpu")
-        return GpuResult(day, [], None, [Check("gpu runs", FAIL, "no GPU")])
-
-    def publish(self, day, repo, price_result, gpu_result, env):
+    def publish(self, day, repo, price_result, env):
         self.calls.append("publish")
-        self.published_with = (price_result, gpu_result, env)
+        self.published_with = (price_result, env)
         return PublishResult("abc123", ["https://github.com/o/r/pull/1"], False)
 
     def runner(self, argv, cwd=None, env=None):
@@ -93,7 +85,6 @@ class Case(unittest.TestCase):
 
     def main(self, *args, **fakes):
         fakes.setdefault("read_pages", self.reader)
-        fakes.setdefault("gpu", self.gpu)
         fakes.setdefault("publish", self.publish)
         fakes.setdefault("runner", self.runner)
         fakes.setdefault("wait_for_network", lambda env: True)
@@ -107,31 +98,24 @@ class TestRun(Case):
     def test_happy_path(self):
         code, out = self.main()
         self.assertEqual(code, 0)
-        self.assertEqual(self.calls, ["read", "gpu", "publish"])
-        self.assertIn("| gpu runs | pass |", out)
+        self.assertEqual(self.calls, ["read", "publish"])
+        self.assertIn("| price read | pass |", out)
         self.assertIn("pull/1", out)
 
     def test_price_read_failure_still_runs_later_steps(self):
         code, out = self.main(read_pages=self.failing_reader)
-        self.assertEqual(self.calls, ["read", "gpu", "publish"])
+        self.assertEqual(self.calls, ["read", "publish"])
         self.assertIn("| price read | FAIL | FAILED, no file written: page changed |", out)
         self.assertEqual(code, 0)
         price_result = self.published_with[0]
         self.assertTrue(any(c.status == FAIL for c in price_result.checks))
 
-    def test_gpu_fail_reaches_report_and_publish(self):
-        code, out = self.main(gpu=self.gpu_fail)
-        self.assertIn("| gpu runs | FAIL | no GPU |", out)
-        self.assertIn("publish", self.calls)
-        self.assertEqual(self.published_with[1].checks[0].status, FAIL)
-
     def test_step_exception_becomes_fail_check(self):
-        def boom(day, repo, env):
-            raise RuntimeError("ssh down")
-        code, out = self.main(gpu=boom)
-        self.assertIn("| gpu step | FAIL | RuntimeError: ssh down |", out)
-        self.assertEqual(self.calls, ["read", "publish"])
-        self.assertIsNone(self.published_with[1])
+        with mock.patch.object(daily.daily_prices, "run", side_effect=RuntimeError("sheet code broke")):
+            code, out = self.main()
+        self.assertIn("| price step | FAIL | RuntimeError: sheet code broke |", out)
+        self.assertEqual(self.calls, ["publish"])
+        self.assertEqual(self.published_with[0].checks[0].status, FAIL)
 
     def test_publish_exception_exits_1(self):
         def boom(*a):
@@ -144,15 +128,15 @@ class TestRun(Case):
         code, _ = self.main(publish=lambda *a: PublishResult("abc", [], True))
         self.assertEqual(code, 1)
 
-    def test_skip_flags(self):
-        code, _ = self.main("--skip-gpu", "--skip-publish")
+    def test_skip_publish(self):
+        code, _ = self.main("--skip-publish")
         self.assertEqual(self.calls, ["read"])
         self.assertEqual(code, 1)
 
     def test_a_date_other_than_today_reads_no_prices(self):
         daily.utc_today.return_value = date(2026, 11, 1)
         code, out = self.main()
-        self.assertEqual(self.calls, ["gpu", "publish"])
+        self.assertEqual(self.calls, ["publish"])
         self.assertIn("| price read | FAIL | the reader can only read today's UTC date |", out)
         self.assertEqual(self.published_with[0].checks[0].status, FAIL)
 
@@ -163,21 +147,10 @@ class TestRun(Case):
         with mock.patch.object(daily, "utc_today", REAL_UTC_TODAY), \
                 mock.patch.object(daily, "datetime", mock.Mock(now=now)):
             daily.main(["--repo", str(self.repo)], out=io.StringIO(), environ=self.environ,
-                       fakes={"read_pages": self.reader, "gpu": self.gpu, "publish": self.publish,
+                       fakes={"read_pages": self.reader, "publish": self.publish,
                               "runner": self.runner, "wait_for_network": lambda env: True})
         self.assertEqual(self.published_with[0].day, date(2026, 11, 2))
         self.assertEqual(self.calls[0], "read")
-
-    def test_dry_run_env_values_reach_the_steps_as_1(self):
-        seen = []
-        def gpu(day, repo, env):
-            seen.append(env.get("HARNESS_DRY_RUN"))
-            return self.gpu(day, repo, env)
-        for value in ("true", "Yes", "ON", "1"):
-            self.environ["HARNESS_DRY_RUN"] = value
-            self.main(gpu=gpu)
-        self.assertEqual(seen, ["1", "1", "1", "1"])
-        self.assertEqual(self.published_with[2]["HARNESS_DRY_RUN"], "1")
 
     def test_publish_text_is_printed(self):
         code, out = self.main(publish=lambda *a: PublishResult("", [], False, "dry run: would push nothing"))
@@ -185,11 +158,11 @@ class TestRun(Case):
         self.assertEqual(code, 1)
 
     def test_step_exception_writes_the_local_report_and_notifies(self):
-        def boom(day, repo, env):
-            raise RuntimeError("ssh to /srv/remote/box failed")
-        code, out = self.main(gpu=boom)
+        with mock.patch.object(daily.daily_prices, "run",
+                               side_effect=RuntimeError("ssh to /srv/remote/box failed")):
+            code, out = self.main()
         report = self.report()
-        self.assertIn("| gpu step | FAIL |", report)
+        self.assertIn("| price step | FAIL |", report)
         self.assertNotIn("/srv/remote", report)
         self.assertNotIn("/srv/remote", out)
         self.assertEqual(len(self.notifications()), 1)
@@ -201,9 +174,10 @@ class TestRun(Case):
 
     def test_everything_printed_is_scrubbed(self):
         self.environ["HARNESS_PRIVATE_TERMS"] = "benchacct"
-        def gpu(day, repo, env):
-            return GpuResult(day, [], None, [Check("gpu runs", FAIL, "benchacct copy to /srv/remote/out failed")])
-        code, out = self.main(gpu=gpu, publish=lambda *a: PublishResult(
+        def reader(argv):
+            print("benchacct copy to /srv/remote/out failed", file=sys.stderr)
+            return 1
+        code, out = self.main(read_pages=reader, publish=lambda *a: PublishResult(
             "", [], True, f"No pull request was opened. The report is in {self.logdir}/x.log"))
         for secret in ("benchacct", "/srv/remote", str(self.logdir), str(self.root)):
             self.assertNotIn(secret, out)
@@ -212,15 +186,13 @@ class TestRun(Case):
         self.environ.update({"HARNESS_GPU_SSH": "gpubox", "HARNESS_PRIVATE_TERMS": "existing-term"})
         self.ssh_g = ("user benchacct\nhostname gpu-7.cluster.example.org\nport 2201\n"
                       "identityfile ~/.ssh/bench_key\nforwardagent no\n")
-        seen = {}
-        def gpu(day, repo, env):
-            seen["terms"] = env["HARNESS_PRIVATE_TERMS"].split(",")
-            return GpuResult(day, [], None, [Check("gpu runs", FAIL, "benchacct on port 2201 refused")])
-        code, out = self.main(gpu=gpu)
+        def reader(argv):
+            print("benchacct on port 2201 refused", file=sys.stderr)
+            return 1
+        code, out = self.main(read_pages=reader)
         self.assertIn(["ssh", "-G", "gpubox"], self.runs)
-        self.assertEqual(seen["terms"], ["existing-term", "benchacct", "gpu-7.cluster.example.org", "bench_key",
-                                         "gpubox"])
-        self.assertEqual(self.published_with[2]["HARNESS_PRIVATE_TERMS"].split(",")[1], "benchacct")
+        self.assertEqual(self.published_with[1]["HARNESS_PRIVATE_TERMS"].split(","),
+                         ["existing-term", "benchacct", "gpu-7.cluster.example.org", "bench_key", "gpubox"])
         self.assertNotIn("benchacct", out)
 
     def test_ports_and_default_users_are_not_terms(self):
@@ -237,8 +209,10 @@ class TestRun(Case):
         self.environ["HARNESS_GPU_SSH"] = "gpu"
         self.ssh_g = "user root\nhostname gpu-01.lan\nport 2222\n"
         link = "https://github.com/o/r/commit/9f2222ab"
-        code, out = self.main(gpu=lambda day, repo, env: GpuResult(
-            day, [], None, [Check("runs", FAIL, f"see {link}, root login to gpu-01.lan failed")]))
+        def reader(argv):
+            print(f"see {link}, root login to gpu-01.lan failed", file=sys.stderr)
+            return 1
+        code, out = self.main(read_pages=reader)
         self.assertIn(link, out)
         self.assertIn("root login", out)
         self.assertNotIn("gpu-01", out)
@@ -248,13 +222,9 @@ class TestRun(Case):
         self.environ["HARNESS_GPU_SSH"] = "gpu"
         self.ssh_g = "user benchacct\nhostname gpu-7.cluster.example.org\nport 2201\n"
         self.public_words = {"gpu"}
-        seen = {}
-        def gpu(day, repo, env):
-            seen["terms"] = env["HARNESS_PRIVATE_TERMS"].split(",")
-            return self.gpu(day, repo, env)
-        code, out = self.main(gpu=gpu)
+        code, out = self.main()
         self.assertEqual(code, 0)
-        self.assertEqual(seen["terms"], ["benchacct", "gpu-7.cluster.example.org"])
+        self.assertEqual(self.published_with[1]["HARNESS_PRIVATE_TERMS"].split(","), ["benchacct", "gpu-7.cluster.example.org"])
         note = ("These terms were left out because they already appear in the public repository: "
                 "gpu, choose a unique ssh alias.")
         self.assertIn(note, out)
@@ -291,7 +261,7 @@ class TestRun(Case):
         self.environ["HARNESS_GPU_SSH"] = "gpubox"
         code, _ = self.main()
         self.assertEqual(code, 0)
-        self.assertEqual(self.calls, ["read", "gpu", "publish"])
+        self.assertEqual(self.calls, ["read", "publish"])
 
     def test_existing_sheet_is_already_done(self):
         (self.repo / "data" / "prices" / f"price-sheet-{DAY}.csv").write_text(sheet_text(DAY))
@@ -302,35 +272,34 @@ class TestRun(Case):
 
 
 class TestSlackOnRerun(Case):
-    def rerun(self, gpu_detail, found=True, sheet_exists=True):
+    def rerun(self, found=True, sheet_exists=True):
         sent = []
         if sheet_exists:
             (self.repo / "data" / "prices" / f"price-sheet-{DAY}.csv").write_text(sheet_text(DAY))
-        gpu = lambda day, repo, env: GpuResult(day, [], None, [Check("gpu runs", PASS, gpu_detail)])
         publish = lambda *a: PublishResult("abc", ["https://github.com/o/r/pull/1"], False, "", found)
-        self.main(gpu=gpu, publish=publish, notify=lambda *a: sent.append(a))
+        self.main(publish=publish, notify=lambda *a: sent.append(a))
         return sent
 
-    def test_rerun_with_existing_pr_and_reused_runs_posts_nothing(self):
-        self.assertEqual(self.rerun("already done: 3 run files for the day, the host was not used"), [])
+    def test_rerun_with_existing_pr_and_reused_prices_posts_nothing(self):
+        self.assertEqual(self.rerun(), [])
 
-    def test_existing_pr_but_new_gpu_runs_still_posts(self):
-        self.assertEqual(len(self.rerun("3 of 3 models exited 0")), 1)
+    def test_existing_pr_but_new_prices_still_posts(self):
+        self.assertEqual(len(self.rerun(sheet_exists=False)), 1)
 
     def test_new_pr_posts(self):
-        self.assertEqual(len(self.rerun("already done: 3 run files", found=False)), 1)
+        self.assertEqual(len(self.rerun(found=False)), 1)
 
     def test_first_run_of_the_day_posts(self):
-        self.assertEqual(len(self.rerun("ok", found=False, sheet_exists=False)), 1)
+        self.assertEqual(len(self.rerun(found=False, sheet_exists=False)), 1)
 
 
 class TestPublishChecks(Case):
     def test_a_failed_publish_check_is_listed_in_slack_and_the_log_once(self):
         site_fail = Check("site tests", FAIL, "`npm test` failed: 2 tests broke")
 
-        def publish(day, repo, price_result, gpu_result, env):
-            # publish hands back every check of its run, the price and gpu ones included
-            checks = [*price_result.checks, *gpu_result.checks, site_fail, Check("pull request", PASS, "opened")]
+        def publish(day, repo, price_result, env):
+            # publish hands back every check of its run, the price ones included
+            checks = [*price_result.checks, site_fail, Check("pull request", PASS, "opened")]
             return PublishResult("", ["https://github.com/o/r/pull/1"], True, checks=checks)
 
         self.environ["SLACK_WEBHOOK_URL_TEST"] = "https://hooks.slack.test/x"
@@ -344,7 +313,6 @@ class TestPublishChecks(Case):
         self.assertIn("• site tests: `npm test` failed: 2 tests broke\n", failed)
         self.assertIn("Draft: checks failed", sent[0])
         self.assertEqual(out.count("| site tests | FAIL | `npm test` failed: 2 tests broke |"), 1)
-        self.assertEqual(out.count("| gpu runs |"), 1)
         self.assertEqual(out.count("| price read |"), 1)
         self.assertEqual(out.count("| pull request | pass | opened |"), 1)
         table = out.splitlines()
@@ -369,11 +337,11 @@ class TestArgsAndDryRun(Case):
 
 class TestLock(Case):
     def test_second_run_is_refused(self):
-        def nested(day, repo, env):
+        def nested(argv):
             code, out = self.main()
             self.inner = (code, out)
-            return self.gpu(day, repo, env)
-        code, _ = self.main(gpu=nested)
+            return self.reader(argv)
+        code, _ = self.main(read_pages=nested)
         self.assertEqual(self.inner[0], 1)
         self.assertIn("another run holds", self.inner[1])
         self.assertEqual(code, 0)
@@ -406,10 +374,10 @@ class TestLock(Case):
     def test_lock_records_pid_and_start_time(self):
         lock = daily.Lock(self.repo, self.environ).path
         seen = {}
-        def gpu(day, repo, env):
+        def reader(argv):
             seen["lock"] = lock.read_text()
-            return self.gpu(day, repo, env)
-        self.main(gpu=gpu)
+            return self.reader(argv)
+        self.main(read_pages=reader)
         self.assertEqual(seen["lock"], f"{os.getpid()}\n{self.start_time(os.getpid())}\n")
 
     def hold_lock_in_another_process(self):
@@ -472,7 +440,7 @@ class TestLock(Case):
         child.wait()
         code, _ = self.main()
         self.assertEqual(code, 0)
-        self.assertEqual(self.calls, ["read", "gpu", "publish"])
+        self.assertEqual(self.calls, ["read", "publish"])
 
 
 class TestEnv(Case):
@@ -489,7 +457,7 @@ class TestEnv(Case):
         f.write_text("TOKEN=abc\n")
         self.environ["HARNESS_DAILY_ENV"] = str(f)
         self.main()
-        self.assertEqual(self.published_with[2]["TOKEN"], "abc")
+        self.assertEqual(self.published_with[1]["TOKEN"], "abc")
 
     def test_missing_env_file_exits_2(self):
         self.environ["HARNESS_DAILY_ENV"] = str(self.root / "nope.env")
@@ -604,7 +572,7 @@ class NetworkWaitTest(Case):
         code, out = self.main(wait_for_network=lambda env: False)
         self.assertEqual(code, 0)
         self.assertEqual(out.count("No network after 30 seconds, the run goes on and its checks will fail"), 1)
-        self.assertEqual(self.calls, ["read", "gpu", "publish"])
+        self.assertEqual(self.calls, ["read", "publish"])
 
     def test_dry_run_flag_does_not_wait(self):
         def boom(env):

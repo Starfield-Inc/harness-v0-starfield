@@ -172,34 +172,26 @@
           "window": 1500,
           "input": "\"promptTextTokenPrice\":\"(?P<value>\\d+)\"",
           "output": "\"completionTextTokenPrice\":\"(?P<value>\\d+)\""
-        },
-        {
-          "model": "grok-build-0.1",
-          "mode": "html",
-          "anchor": "{\"name\":\"grok-build-0.1\"",
-          "window": 1500,
-          "input": "\"promptTextTokenPrice\":\"(?P<value>\\d+)\"",
-          "output": "\"completionTextTokenPrice\":\"(?P<value>\\d+)\""
         }
       ]
     },
     {
       "provider": "Mistral",
-      "url": "https://docs.mistral.ai/inference/pricing.md",
+      "url": "https://docs.mistral.ai/inference/pricing",
       "unit": "usd_per_1m",
       "unit_check": "/M Tokens",
       "models": [
         {
           "model": "Mistral Small 4",
-          "mode": "markdown",
-          "anchor": "| [Mistral Small 4](",
-          "row": "\\A[^\\n]*?\\| Input \\$(?P<input>[\\d.]+) /M Tokens<br>(?:Cached input \\$[\\d.]+ /M Tokens<br>)?Output \\$(?P<output>[\\d.]+) /M Tokens \\|"
+          "mode": "text",
+          "anchor": "| Mistral Small 4 |",
+          "row": "\\A[^\\n]*?\\| \\$(?P<input>[\\d.]+) \\| (?:\\$[\\d.]+|-) \\| \\$(?P<output>[\\d.]+)"
         },
         {
           "model": "Mistral Large 4",
-          "mode": "markdown",
-          "anchor": "| [Mistral Large 4](",
-          "row": "\\A[^\\n]*?\\| Input \\$(?P<input>[\\d.]+) /M Tokens<br>(?:Cached input \\$[\\d.]+ /M Tokens<br>)?Output \\$(?P<output>[\\d.]+) /M Tokens \\|"
+          "mode": "text",
+          "anchor": "| Mistral Large 4 |",
+          "row": "\\A[^\\n]*?\\| \\$(?P<input>[\\d.]+) \\| (?:\\$[\\d.]+|-) \\| \\$(?P<output>[\\d.]+)"
         }
       ],
       "carried": [
@@ -209,7 +201,8 @@
           "output": "1.5",
           "carried_from": "2026-10-30",
           "source_url": "https://docs.mistral.ai/inference/pricing",
-          "reason": "Mistral took this model off its pricing page on 2 Nov 2026. The owner keeps it on the sheet with its last read price, labelled."
+          "reason": "Mistral took this model off its pricing page on 2 Nov 2026. The owner keeps it on the sheet with its last read price, labelled.",
+          "listed_as": "\\| Mistral Large 3 \\|"
         },
         {
           "model": "Mistral Medium 3.5",
@@ -217,7 +210,8 @@
           "output": "7.5",
           "carried_from": "2026-10-30",
           "source_url": "https://docs.mistral.ai/inference/pricing",
-          "reason": "Mistral took this model off its pricing page on 2 Nov 2026. The owner keeps it on the sheet with its last read price, labelled."
+          "reason": "Mistral took this model off its pricing page on 2 Nov 2026. The owner keeps it on the sheet with its last read price, labelled.",
+          "listed_as": "\\| Mistral Medium 3\\.5 \\|"
         }
       ]
     },
@@ -231,25 +225,25 @@
           "model": "gpt-oss-120B",
           "mode": "text",
           "anchor": "gpt-oss-120B |",
-          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+ \\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
+          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+\\s*\\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
         },
         {
           "model": "Qwen3.5 9B",
           "mode": "text",
           "anchor": "Qwen3.5 9B |",
-          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+ \\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
+          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+\\s*\\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
         },
         {
           "model": "DeepSeek V4 Pro 0813",
           "mode": "text",
           "anchor": "DeepSeek V4 Pro 0813 |",
-          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+ \\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
+          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+\\s*\\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
         },
         {
           "model": "Kimi K3",
           "mode": "text",
           "anchor": "Kimi K3 |",
-          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+ \\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
+          "row": "\\A[^|]*\\|\\s*\\$(?P<input>[\\d.]+)(?:\\s*\\$[\\d.]+\\s*\\(cached\\))?\\s*\\|\\s*\\$(?P<output>[\\d.]+)"
         }
       ]
     },

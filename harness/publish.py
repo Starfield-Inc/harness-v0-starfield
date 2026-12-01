@@ -7,7 +7,6 @@ of local main after a push, and only when the checkout is on main and has no oth
 Every git, gh, curl, npm and osascript call goes through one injectable runner. The module never
 merges a branch, never force-pushes and never deploys.
 """
-import csv
 import json
 import os
 import re
@@ -21,10 +20,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from harness.checks import FAIL, FLAG, PASS, Check, is_draft, render_markdown
-from harness.checks.runs import PRIVACY_PATTERNS
-from harness.daily_types import GpuResult, PriceResult, PublishResult, is_dry_run
+from harness.daily_types import PriceResult, PublishResult, is_dry_run
 from harness.scrub import private_hits, scrub
-from harness.price_table import (CARRIED_NOTE, DEFAULT_MAIN_MODELS, build_table, carried_notes, change_text,
+from harness.price_table import (CARRIED_NOTE, STEP_ROW, DEFAULT_MAIN_MODELS, build_table, carried_notes, change_text,
                                  fmt_day, load_main_models, read_sheet, split_steps, step_note)
 from harness.price_table import join_words as _join
 
@@ -35,6 +33,17 @@ LONG_COMMANDS = (["npm", "ci"], ["npm", "test"])
 SCRIPT_READS_FROM = date(2026, 10, 28)
 DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 SITE_COMMIT = "Daily price pages:"
+DEFAULT_MAJOR_MODELS = Path(__file__).resolve().parent.parent / "prices" / "major-models.json"
+REFRESH_WEEKDAY = 0  # Monday
+# Each pattern is case-insensitive. "ssh" needs word edges so "hash" style text does not hit.
+PRIVACY_PATTERNS = {
+    "/data/": r"/data/",
+    "/home/": r"/home/",
+    "/Users/": r"/Users/",
+    "ssh": r"\bssh\b",
+    "@": r"@",
+    "IPv4 address": r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])",
+}
 COVER_NOT_MADE = "The cover image for the new price page is not made here."
 NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
 DEFAULT_NOTES = (
@@ -125,23 +134,6 @@ def _github_slug(url):
     return m.group(1) if m else None
 
 
-def run_file_group(run_csv):
-    """A run's csv, its record, and the raw json of each repeat (named like checks.runs finds them)."""
-    run_csv = Path(run_csv)
-    run_id = run_csv.stem.removeprefix("vllm-")
-    return [run_csv, run_csv.with_suffix(".record.json"), *sorted(run_csv.parent.glob(f"{run_id}-r*.json"))]
-
-
-def _model_names(run_csvs):
-    names = []
-    for p in run_csvs:
-        with Path(p).open(newline="", encoding="utf-8") as f:
-            row = next(csv.DictReader(f), None)
-        if row:
-            names.append(row["model_hf_id"].split("/")[-1])
-    return names
-
-
 # ---------------------------------------------------------------------------------------------
 # Price page: template, readback comparison
 # ---------------------------------------------------------------------------------------------
@@ -164,6 +156,39 @@ def sheet_changed(today_sheet, previous_sheet):
     """True when a price changed or a row was added or removed. Carried-forward rows count as unchanged."""
     keys = lambda sheet: Counter((r["provider"], r["model"]) for r in read_sheet(sheet)[1])
     return bool(price_changes(today_sheet, previous_sheet)) or keys(today_sheet) != keys(previous_sheet)
+
+
+def load_major_models(path=DEFAULT_MAJOR_MODELS):
+    """The (provider, model) pairs of prices/major-models.json."""
+    return {(m["provider"], m["model"]) for m in json.loads(Path(path).read_text(encoding="utf-8"))["models"]}
+
+
+def _major_keys(sheet, major):
+    """Provider and model of each row of a major model. A scheduled step row counts with its model."""
+    keys = Counter()
+    for r in read_sheet(sheet)[1]:
+        base = STEP_ROW.match(r["model"])
+        if (r["provider"], r["model"]) in major or (base and (r["provider"], base.group(1)) in major):
+            keys[(r["provider"], r["model"])] += 1
+    return keys
+
+
+def site_pr_reasons(day, today_sheet, previous_sheet, major):
+    """Why a site pull request is needed today. An empty list means the data is only pushed.
+    A price changed, a major model row was added or removed, or it is Monday (the weekly refresh that
+    keeps the Last checked line fresh)."""
+    reasons = []
+    changes = price_changes(today_sheet, previous_sheet)
+    if changes:
+        reasons.append("a price changed: " + "; ".join(changes[:3]) + (f" and {len(changes) - 3} more" if len(changes) > 3 else ""))
+    now, before = _major_keys(today_sheet, major), _major_keys(previous_sheet, major)
+    if added := sorted((now - before).elements()):
+        reasons.append(f"a major model row was added: {_join([f'{p} {m}' for p, m in added])}")
+    if gone := sorted((before - now).elements()):
+        reasons.append(f"a major model row was removed: {_join([f'{p} {m}' for p, m in gone])}")
+    if not reasons and day.weekday() == REFRESH_WEEKDAY:
+        reasons.append("the weekly Monday refresh of the Last checked line")
+    return reasons
 
 
 def last_checked_line(read_day, previous_day, changed, page_day):
@@ -391,10 +416,8 @@ def _report_locally(day, summary, checks, env, runner, pushed_sha=""):
     return PublishResult(pushed_sha, [], is_draft(checks), text, checks=checks)
 
 
-def _dry_run_text(day, price_result, gpu_result, checks, env):
-    names = [Path(price_result.sheet).name, *(Path(f).name for c in gpu_result.run_csvs for f in run_file_group(c))]
-    if gpu_result.summary:
-        names.append(Path(gpu_result.summary).name)
+def _dry_run_text(day, price_result, checks, env):
+    names = [Path(price_result.sheet).name]
     return scrub("\n".join([
         f"Dry run for {fmt_day(day)} (HARNESS_DRY_RUN is set): no commit, no push, no clone and no pull request.",
         "Without the dry run, publish would:",
@@ -492,13 +515,8 @@ def _discard_stranded(branch, url, repo, ctx):
     return _sh(ctx.runner, ["git", "push", url, "--delete", branch], cwd=repo, check=False).returncode == 0
 
 
-def _data_groups(day, price_result, gpu_result):
-    when = fmt_day(day)
-    groups = [([price_result.sheet], f"Add price sheet read by the script on {when}")]
-    if gpu_result.summary:
-        files = [f for c in gpu_result.run_csvs for f in run_file_group(c)] + [gpu_result.summary]
-        groups.append((files, f"Add vLLM runs of {_join(_model_names(gpu_result.run_csvs))} on {when}, with a summary file"))
-    return groups
+def _data_groups(day, price_result):
+    return [([price_result.sheet], f"Add price sheet read by the script on {fmt_day(day)}")]
 
 
 def _rel(repo, f):
@@ -636,9 +654,9 @@ def _set_last_checked(clone, read_day, line):
     path.write_text(LAST_CHECKED.sub(lambda _: line, text, count=1), encoding="utf-8")
 
 
-def _has_speed_script(clone):
+def _has_npm_script(clone, name):
     try:
-        return "speed" in json.loads((clone / "package.json").read_text(encoding="utf-8")).get("scripts", {})
+        return name in json.loads((clone / "package.json").read_text(encoding="utf-8")).get("scripts", {})
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -724,7 +742,7 @@ def _open_pr(day, branch, summary, checks, sha, harness_url, pushed, ctx: _Site)
     body_file = ctx.workdir / f"{branch}.pr-body.md"
     body_file.write_text(body, encoding="utf-8")
     # Fixed text and a date: there is nothing to scrub, and a private term that is also a common word would break it.
-    title = f"Daily data: prices and V100 runs, {fmt_day(day)}"
+    title = f"Daily data: prices, {fmt_day(day)}"
     res = _sh(ctx.runner, ["gh", "pr", "create", *ctx.repo_args, "--base", "main", "--head", branch,
                               "--title", title, "--body-file", str(body_file), *(["--draft"] if is_draft(checks) else [])],
               cwd=ctx.workdir, env=ctx.gh_env, check=False)
@@ -740,25 +758,24 @@ class _Progress:
     pushed_sha: str = ""
 
 
-def publish(day, repo, price_result: PriceResult, gpu_result: GpuResult | None, env, runner=run_command) -> PublishResult:
+def publish(day, repo, price_result: PriceResult, env, runner=run_command) -> PublishResult:
     """Never raises. Any error writes the scrubbed report to the local log folder instead of a PR."""
     runner = _with_git_credentials(runner, env)
     progress = _Progress()
     try:
-        return _publish(day, Path(repo), price_result, gpu_result, env, runner, progress)
+        return _publish(day, Path(repo), price_result, env, runner, progress)
     except Exception as e:
-        inputs = [*price_result.checks, *(gpu_result.checks if gpu_result else [])]
+        inputs = list(price_result.checks)
         failed = Check("publish", FAIL, f"{type(e).__name__}: {e}")
         summary = [f"Daily data for {fmt_day(day)}.", "The publish step stopped with an error."]
         return _report_locally(day, summary, [*inputs, failed], env, runner, progress.pushed_sha)
 
 
-def _publish(day, repo, price_result, gpu_result, env, runner, progress):
+def _publish(day, repo, price_result, env, runner, progress):
     branch = f"daily-{day.isoformat()}"
-    gpu_result = gpu_result or GpuResult(day, [], None, [Check("gpu step", FAIL, "gpu step did not run")])
-    inputs = [*price_result.checks, *gpu_result.checks]
+    inputs = list(price_result.checks)
     if is_dry_run(env):
-        return PublishResult("", [], is_draft(inputs), _dry_run_text(day, price_result, gpu_result, inputs, env))
+        return PublishResult("", [], is_draft(inputs), _dry_run_text(day, price_result, inputs, env))
 
     url, workdir = _require(env, "HARNESS_SITE_REPO_URL"), Path(_require(env, "HARNESS_SITE_WORKDIR"))
     site_slug = _github_slug(url)
@@ -792,20 +809,62 @@ def _publish(day, repo, price_result, gpu_result, env, runner, progress):
     if missing:
         return _report_locally(day, header, [*inputs, *missing], env, runner)
 
+    reasons = site_pr_reasons(day, price_result.sheet, price_result.previous_sheet,
+                              load_major_models(repo / "prices" / "major-models.json"))
+    if not reasons:
+        return _push_data_only(day, repo, price_result, inputs, header, ctx, progress)
+    header += [f"This pull request is here because {'; '.join(reasons)}."]
+    run_tracker = any(r.startswith(("a price changed", "a major model row")) for r in reasons)
+
     data_dir = workdir / data_branch(day)
     _remove_data_worktree(repo, data_dir, data_branch(day), runner)
     _sh(runner, ["git", "fetch", "origin"], cwd=repo)
     try:
         _sh(runner, ["git", "worktree", "add", "-q", "-b", data_branch(day), str(data_dir), "origin/main"], cwd=repo)
-        sha, committed, data_paths = _commit_data(repo, data_dir, _data_groups(day, price_result, gpu_result), runner)
-        return _build_site(day, repo, price_result, gpu_result, inputs, header, sha, committed, data_dir, data_paths,
-                           ctx, progress)
+        sha, committed, data_paths = _commit_data(repo, data_dir, _data_groups(day, price_result), runner)
+        return _build_site(day, repo, price_result, inputs, header, sha, committed, data_dir, data_paths,
+                           ctx, progress, run_tracker)
     finally:
         _remove_data_worktree(repo, data_dir, data_branch(day), runner)
 
 
-def _build_site(day, repo, price_result, gpu_result, inputs, header, sha, committed, data_dir, data_paths,
-                ctx: _Site, progress):
+def _push_data_only(day, repo, price_result, inputs, header, ctx: _Site, progress):
+    """A day with no reason for a site pull request: commit the day's price sheet and push it to origin main,
+    only when no check failed. No site clone, no site checks."""
+    runner, data_dir = ctx.runner, ctx.workdir / data_branch(day)
+    _remove_data_worktree(repo, data_dir, data_branch(day), runner)
+    _sh(runner, ["git", "fetch", "origin"], cwd=repo)
+    own, local_note, pushed = [], [], False
+    try:
+        _sh(runner, ["git", "worktree", "add", "-q", "-b", data_branch(day), str(data_dir), "origin/main"], cwd=repo)
+        sha, committed, data_paths = _commit_data(repo, data_dir, _data_groups(day, price_result), runner)
+        if not committed:
+            own.append(Check("harness push", PASS, "origin main already holds the day's data, so nothing was committed or pushed"))
+            pushed = True
+        elif is_draft(inputs):
+            own.append(Check("harness push", FLAG, "not pushed: a price check failed"))
+        else:
+            own.append(_push_harness(day, data_dir, runner))
+            pushed = own[-1].status == PASS
+    finally:
+        _remove_data_worktree(repo, data_dir, data_branch(day), runner)
+    if pushed:
+        progress.pushed_sha = sha
+        slug = _github_slug(_sh(runner, ["git", "remote", "get-url", "origin"], cwd=repo, check=False).stdout.strip())
+        own.append(_public_check(runner, slug or "", sha))
+        if committed:
+            local_note = [_update_local_main(repo, data_paths, ctx.workdir, runner)]
+    checks = [*inputs, *own]
+    summary = [*header, "No site pull request today: no price changed, no major model row was added or removed, "
+                        "and it is not Monday."]
+    if is_draft(checks):
+        return _report_locally(day, summary, checks, ctx.env, runner, sha if pushed else "")
+    return PublishResult(sha if pushed else "", [], False, scrub("\n".join([*summary, *local_note]) + "\n", ctx.env),
+                         checks=checks, skipped="no price changed and no major model row was added or removed")
+
+
+def _build_site(day, repo, price_result, inputs, header, sha, committed, data_dir, data_paths,
+                ctx: _Site, progress, run_tracker):
     runner, workdir, url, branch = ctx.runner, ctx.workdir, ctx.env["HARNESS_SITE_REPO_URL"], f"daily-{day.isoformat()}"
     clone = workdir / branch
     if clone.exists():
@@ -826,8 +885,6 @@ def _build_site(day, repo, price_result, gpu_result, inputs, header, sha, commit
 
     bring(price_result.sheet)
     bring(price_result.previous_sheet)
-    if gpu_result.summary:
-        bring(gpu_result.summary)
 
     harness_url = "https://github.com/" + (_github_slug(json.loads(
         (clone / "deploy" / "harness-manifest.json").read_text(encoding="utf-8"))["harness"]["repo"]) or "")
@@ -851,13 +908,12 @@ def _build_site(day, repo, price_result, gpu_result, inputs, header, sha, commit
     repo_url = _update_manifest(clone, sha, additions)
     if changes:
         flags_extra.append(Check("price changes", FLAG, "; ".join(changes)))
-    run_speed = bool(gpu_result.summary) and _has_speed_script(clone)
-    if gpu_result.summary and not run_speed:
-        flags_extra.append(Check("speed page", FLAG, "the site has no speed script yet"))
+    tracker = run_tracker and _has_npm_script(clone, "tracker")
+    if run_tracker and not tracker:
+        flags_extra.append(Check("tracker page", FLAG, "the site has no tracker script yet"))
 
-    own += _run_site_steps(runner, clone, data_dir, sha, day, ctx.env, make_page, run_speed)
+    own += _run_site_steps(runner, clone, data_dir, sha, day, ctx.env, make_page, tracker)
     cover = next((c for c in own if c.name == "cover image"), None)
-    speed_page = next((c for c in own if c.name == "speed page"), None)
 
     _sh(runner, ["git", "add", "-A"], cwd=clone)
     diff = _sh(runner, ["git", "diff", "--cached", "-U0", "--", ".", ":!deploy/content.golden.json", ":!*.png"],
@@ -892,10 +948,6 @@ def _build_site(day, repo, price_result, gpu_result, inputs, header, sha, commit
                             f"{change_sentence(previous_day, changes)}{hub}"]
     else:
         summary = [*header, f"No price changed since the {fmt_day(previous_day)} read, so no price page was made.{hub}"]
-    speed_text = " Regenerates the speed page with `npm run speed`." if speed_page and speed_page.status == PASS else ""
-    summary.append(f"Adds the speed summary CSV for {fmt_day(day)} and pins it in the harness manifest.{speed_text} "
-                   "The Model Watch post is not changed." if gpu_result.summary else "No GPU runs were added today.")
-    summary += list(gpu_result.notes)
     if cover:
         summary.append("Adds the cover image for the new price page, made with `npm run graphics`." if cover.status == PASS else
                        f"{COVER_NOT_MADE} It needs `npm run graphics` on a machine with Chrome; the `cover image` check says why.")
@@ -935,7 +987,7 @@ def _write_price_page(clone, day, repo, price_result, previous_day, changes, har
     return check, flags
 
 
-def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, run_speed):
+def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, tracker):
     def step(name, argv, detail, extra_env=None):
         return name, lambda: _step(runner, name, argv, clone, detail, extra_env)
 
@@ -950,9 +1002,9 @@ def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, run_sp
     if make_page:
         # The build checks the manifest, and the golden file and the tests read the cover, so it goes between them.
         steps.append(("cover image", lambda: _make_cover(runner, clone, day, env)))
-    if run_speed:
-        steps.append(step("speed page", ["npm", "run", "speed"],
-                          "content/research/speed.md regenerated from every speed CSV with npm run speed"))
+    if tracker:
+        steps.append(step("tracker page", ["npm", "run", "tracker"],
+                          "the price tracker page regenerated with npm run tracker"))
     steps += [
         step("site golden file", ["node", "--test", "deploy/content.golden.test.mjs"],
              "golden file regenerated with UPDATE_GOLDEN=1", {"UPDATE_GOLDEN": "1"}),

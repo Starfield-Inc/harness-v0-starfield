@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from harness.checks import FAIL, FLAG, PASS, Check
-from harness.daily_types import GpuResult, PriceResult
+from harness.daily_types import PriceResult
 from harness import publish as publish_module
 from harness.publish import (build_pr_body, compare_page_to_sheet,
                              index_line, next_variant, notes_from_page, price_changes, publish, render_price_page,
@@ -25,6 +25,9 @@ OTHER = [("Groq", "openai/gpt-oss-20b", "0.075", "0.30"), ("Mistral", "Mistral S
 STEP = ("Google", "gemini-4-argon (Standard) from 2026-12-01", "4", "20")
 NOTES = "- A note kept from the earlier page.\n- If a price here is wrong, tell us through the [corrections log](/research/corrections/)."
 SHA_URL = "https://github.com/Starfield-Inc/harness-v0-starfield"
+MAJOR = {"models": [{"provider": p, "model": m} for p, m, *_ in MAIN]}
+# DAY is the weekly refresh day unless a test says otherwise, so a day with no price change still opens a PR.
+publish_module.REFRESH_WEEKDAY = DAY.weekday()
 
 
 def write_sheet(path, day, rows):
@@ -53,12 +56,6 @@ def render_cover(clone, key):
     data = json.loads(manifest.read_text())
     data[key] = "fedcba9876543210"
     manifest.write_text(json.dumps(data, indent=2) + "\n")
-
-
-def write_speed_page(clone):
-    """What `npm run speed` leaves behind: speed.md built from the speed CSVs in the clone at that moment."""
-    names = sorted(p.name for p in (clone / "assets/research").glob("speed-*.csv"))
-    (clone / "content/research/speed.md").write_text("---\ntitle: Speed\n---\n" + "".join(f"- {n}\n" for n in names))
 
 
 class Fake:
@@ -101,8 +98,6 @@ class Fake:
             return out("", 1, f"{key} broke at /Users/someone/secret/path")
         if argv[:5] == ["npm", "run", "graphics", "--", "heroes"] and self.renders:
             render_cover(Path(cwd), argv[5])
-        if argv[:3] == ["npm", "run", "speed"]:
-            write_speed_page(Path(cwd))
         return out("ok")
 
     def argvs(self):
@@ -152,8 +147,8 @@ class Setup:
         subprocess.run(["git", "clone", "-q", str(self.harness_remote), str(self.repo)], check=True, capture_output=True)
         git(self.repo, "checkout", "-q", "-b", "main")
         (self.repo / "data/prices").mkdir(parents=True)
-        (self.repo / "data/speed").mkdir(parents=True)
-        (self.repo / "results").mkdir()
+        (self.repo / "prices").mkdir()
+        (self.repo / "prices/major-models.json").write_text(json.dumps(MAJOR), encoding="utf-8")
         self.prev_sheet = self.repo / "data/prices/price-sheet-2026-10-29.csv"
         write_sheet(self.prev_sheet, PREV, MAIN + OTHER + [STEP])
         git(self.repo, "add", "-A")
@@ -162,13 +157,6 @@ class Setup:
         today = [(p, m, i, "7" if changed and m == "grok-4.7" else o) for p, m, i, o in MAIN] + OTHER + [STEP]
         self.sheet = self.repo / "data/prices/price-sheet-2026-10-30.csv"
         write_sheet(self.sheet, DAY, today)
-        run_id = "20261030T134623Z-qwen-qwen3-8b"
-        self.run_csv = self.repo / f"results/vllm-{run_id}.csv"
-        self.run_csv.write_text("model_hf_id,x\nQwen/Qwen3-8B,1\n")
-        self.run_csv.with_suffix(".record.json").write_text("{}")
-        (self.repo / f"results/{run_id}-r1.json").write_text("{}")
-        self.summary = self.repo / "data/speed/speed-2026-10-30.csv"
-        self.summary.write_text("run_date,model\n2026-10-30,Qwen/Qwen3-8B\n")
 
         seed = root / "seed"
         subprocess.run(["git", "clone", "-q", str(self.site_remote), str(seed)], check=True, capture_output=True)
@@ -198,7 +186,6 @@ class Setup:
                     "HARNESS_GH_CONFIG_DIR": str(root / "gh"), "HARNESS_CHROME": str(root / "chrome")}
         (root / "chrome").write_text("")
         self.price = PriceResult(DAY, self.sheet, self.prev_sheet, [Check("prices ok", PASS, "fine")])
-        self.gpu = GpuResult(DAY, [self.run_csv], self.summary, [Check("runs ok", PASS, "fine")])
 
 
 def owner_state(repo):
@@ -347,31 +334,28 @@ class PublishTests(unittest.TestCase):
 
     def run_publish(self, s=None):
         s = s or self.s
-        return publish(DAY, s.repo, s.price, s.gpu, s.env, runner=self.fake)
+        return publish(DAY, s.repo, s.price, s.env, runner=self.fake)
 
     def test_full_run_pushes_harness_then_opens_a_normal_pr(self):
         res = self.run_publish()
         self.assertFalse(res.draft)
         self.assertEqual(res.pr_urls, ["https://github.com/Starfield-Inc/starfield-website/pull/99"])
         remote_log = git(self.s.harness_remote, "log", "--format=%s", "-3").splitlines()
-        self.assertEqual(remote_log[:2], ["Add vLLM runs of Qwen3-8B on 30 Oct 2026, with a summary file",
-                                          "Add price sheet read by the script on 30 Oct 2026"])
+        self.assertEqual(remote_log[:2], ["Add price sheet read by the script on 30 Oct 2026", "first"])
         self.assertEqual(git(self.s.harness_remote, "rev-parse", "main"), res.harness_sha)
         self.assertNotIn("Co-Authored-By", git(self.s.harness_remote, "log", "-2", "--format=%B"))
         self.assertEqual(git(self.s.harness_remote, "log", "-1", "--format=%an <%ae>"),
                          "esteban657 <344872025+esteban657@users.noreply.github.com>")
         tree = git(self.s.harness_remote, "ls-tree", "-r", "--name-only", "main")
-        for name in ("results/vllm-20261030T134623Z-qwen-qwen3-8b.record.json", "results/20261030T134623Z-qwen-qwen3-8b-r1.json",
-                     "data/speed/speed-2026-10-30.csv", "data/prices/price-sheet-2026-10-30.csv"):
-            self.assertIn(name, tree)
+        self.assertIn("data/prices/price-sheet-2026-10-30.csv", tree)
+        self.assertNotIn("data/speed", tree)
 
         site = Path(self.s.env["HARNESS_SITE_WORKDIR"]) / "daily-2026-10-30"
         self.assertEqual(git(self.s.site_remote, "rev-parse", "daily-2026-10-30"), git(site, "rev-parse", "HEAD"))
         manifest = json.loads((site / "deploy/harness-manifest.json").read_text())
         self.assertEqual(manifest["harness"]["commit"], res.harness_sha)
         self.assertEqual([f["site"] for f in manifest["files"]],
-                         ["assets/research/price-sheet-2026-10-29.csv", "assets/research/price-sheet-2026-10-30.csv",
-                          "assets/research/speed-2026-10-30.csv"])
+                         ["assets/research/price-sheet-2026-10-29.csv", "assets/research/price-sheet-2026-10-30.csv"])
         self.assertTrue((site / "content/research/prices-2026-10-30.md").exists())
         self.assertIn("- [Prices read on 30 Oct 2026]", (site / "content/research/prices.md").read_text())
         self.assertIn("updated: 2026-10-30", (site / "content/research/prices.md").read_text())
@@ -387,12 +371,12 @@ class PublishTests(unittest.TestCase):
         create = next(c for c in self.fake.calls if c[0][:3] == ["gh", "pr", "create"])
         self.assertEqual(create[2], {"GH_CONFIG_DIR": self.s.env["HARNESS_GH_CONFIG_DIR"]})
         self.assertNotIn("--draft", create[0])
-        self.assertEqual(create[0][create[0].index("--title") + 1], "Daily data: prices and V100 runs, 30 Oct 2026")
+        self.assertEqual(create[0][create[0].index("--title") + 1], "Daily data: prices, 30 Oct 2026")
         body = (Path(self.s.env["HARNESS_SITE_WORKDIR"]) / "daily-2026-10-30.pr-body.md").read_text()
-        for name in ("prices ok", "runs ok", "price page matches sheet", "harness commit is public", "site tests",
+        for name in ("prices ok", "price page matches sheet", "harness commit is public", "site tests",
                      "no host details in site files"):
             self.assertIn(f"| {name} |", body)
-        self.assertIn("The Model Watch post is not changed.", body)
+        self.assertNotIn("speed", body.lower())
         self.assertIn("page notes", body.split("## Needs your look")[1])
 
     def test_never_merges_forces_or_deploys(self):
@@ -461,7 +445,7 @@ class PublishTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 s, fake = Setup(Path(self.tmp.name) / f"cmd{i}"), Fake()
                 s.env["HARNESS_PUSH_CMD"] = cmd
-                publish(DAY, s.repo, s.price, s.gpu, s.env, runner=fake)
+                publish(DAY, s.repo, s.price, s.env, runner=fake)
                 self.assertEqual(self.harness_pushes(fake), [DATA_PUSH])
                 self.assertFalse([a for a in fake.argvs() if a[0] == "sh" or "-C" in a])
 
@@ -510,7 +494,7 @@ class PublishTests(unittest.TestCase):
         res = self.run_publish()
         self.assertFalse(res.draft)
         self.assertEqual(owner_state(self.s.repo), before)
-        self.assertTrue(self.s.summary.exists())
+        self.assertTrue(self.s.sheet.exists())
         self.assertIn("local main was not updated", res.text)
 
     def test_exception_after_the_data_commit_leaves_nothing_behind(self):
@@ -582,7 +566,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn("HARNESS_GH_CONFIG_DIR is not set", (Path(self.tmp.name) / "logs/harness-daily-2026-10-30.log").read_text())
 
     def test_failed_input_check_pushes_nothing_and_opens_a_draft(self):
-        self.s.gpu = GpuResult(DAY, [self.s.run_csv], self.s.summary, [Check("runs bad", FAIL, "no")])
+        self.s.price = PriceResult(DAY, self.s.sheet, self.s.prev_sheet, [Check("prices bad", FAIL, "no")])
         res = self.run_publish()
         self.assertTrue(res.draft)
         self.assertEqual(res.pr_urls, ["https://github.com/Starfield-Inc/starfield-website/pull/99"])
@@ -592,7 +576,7 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(self.s.sheet.exists())
         body = self.body()
         self.assertTrue(body.startswith("Data was not pushed to the public repository because checks failed"))
-        self.assertIn("| runs bad | FAIL |", body)
+        self.assertIn("| prices bad | FAIL |", body)
         self.assertNotIn("Harness commit:", body)
         site = Path(self.s.env["HARNESS_SITE_WORKDIR"]) / "daily-2026-10-30"
         self.assertTrue((site / "content/research/prices-2026-10-30.md").exists())
@@ -627,9 +611,9 @@ class PublishTests(unittest.TestCase):
                 s, fake = Setup(Path(self.tmp.name) / f"dry{i}"), Fake()
                 s.env["HARNESS_DRY_RUN"] = value
                 s.env["HARNESS_PRIVATE_TERMS"] = "gpu-box-77"
-                gpu = GpuResult(DAY, [s.run_csv], s.summary, [Check("dry run", FLAG, "nothing was run")],
-                                notes=["ssh gpu-box-77 at 10.0.0.5 would run /home/me/venv/bin/vllm"])
-                res = publish(DAY, s.repo, s.price, gpu, s.env, runner=fake)
+                price = PriceResult(DAY, s.sheet, s.prev_sheet, [
+                    Check("dry run", FLAG, "ssh gpu-box-77 at 10.0.0.5 would run /home/me/venv/bin/vllm")])
+                res = publish(DAY, s.repo, price, s.env, runner=fake)
                 self.assertEqual(res.pr_urls, [])
                 self.assertEqual(fake.argvs(), [])
                 self.assertIn("dry run", res.text.lower())
@@ -640,10 +624,9 @@ class PublishTests(unittest.TestCase):
 
     def test_pr_body_is_scrubbed_and_scanned(self):
         self.s.env["HARNESS_PRIVATE_TERMS"] = "gpu-box-77"
-        self.s.gpu = GpuResult(DAY, [self.s.run_csv], self.s.summary,
-                               [Check("runs bad", FAIL, "copy from 10.1.2.3 on gpu-box-77 failed"),
-                                Check("vllm", FLAG, "the ssh session dropped once")],
-                               notes=["Run on gpu-box-77, files in /data/runs/today."])
+        self.s.price = PriceResult(DAY, self.s.sheet, self.s.prev_sheet,
+                                   [Check("prices bad", FAIL, "copy from 10.1.2.3 on gpu-box-77 failed"),
+                                    Check("reader", FLAG, "the ssh session dropped once, files in /data/runs/today")])
         res = self.run_publish()
         body = self.body()
         for secret in ("10.1.2.3", "gpu-box-77", "/data/runs", "ssh"):
@@ -654,19 +637,13 @@ class PublishTests(unittest.TestCase):
         create = next(a for a in self.fake.argvs() if a[:3] == ["gh", "pr", "create"])
         self.assertIn("--draft", create)
 
-    def test_an_alias_like_v100_leaves_the_fixed_title_alone(self):
-        self.s.env["HARNESS_GPU_SSH"] = "v100"
-        self.run_publish()
-        create = next(a for a in self.fake.argvs() if a[:3] == ["gh", "pr", "create"])
-        self.assertEqual(create[create.index("--title") + 1], "Daily data: prices and V100 runs, 30 Oct 2026")
-
     def test_retry_after_the_harness_push_skips_commit_and_push(self):
         git(self.s.repo, "add", "-A")
         git(self.s.repo, "commit", "-q", "-m", "data")
         git(self.s.repo, "push", "-q", "origin", "main")
         pushed = git(self.s.harness_remote, "rev-parse", "main")
         fake = Fake()
-        res = publish(DAY, self.s.repo, self.s.price, self.s.gpu, self.s.env, runner=fake)
+        res = publish(DAY, self.s.repo, self.s.price, self.s.env, runner=fake)
         self.assertEqual(res.pr_urls, ["https://github.com/Starfield-Inc/starfield-website/pull/99"])
         self.assertEqual(self.harness_pushes(fake), [])
         site = Path(self.s.env["HARNESS_SITE_WORKDIR"]) / "daily-2026-10-30"
@@ -746,14 +723,6 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(res.pr_urls, [])
         self.assertIn("previous price sheet", (Path(self.tmp.name) / "logs/harness-daily-2026-10-30.log").read_text())
 
-    def test_no_gpu_result_still_opens_a_draft_with_the_price_page(self):
-        res = publish(DAY, self.s.repo, self.s.price, None, self.s.env, runner=self.fake)
-        self.assertTrue(res.draft)
-        self.assertIn("| gpu step | FAIL | gpu step did not run |", self.body())
-        self.assertEqual(self.harness_pushes(), [])
-        site = Path(self.s.env["HARNESS_SITE_WORKDIR"]) / "daily-2026-10-30"
-        self.assertTrue((site / "content/research/prices-2026-10-30.md").exists())
-
     def test_second_call_returns_the_existing_pr_and_changes_nothing(self):
         first = self.run_publish()
         self.fake.pr_list = json.dumps([own_pr(first.pr_urls[0], draft=False)])
@@ -819,7 +788,8 @@ class PublishTests(unittest.TestCase):
         self.s.env["HARNESS_PRIVATE_TERMS"] = "benchacct"
         logdir = Path(self.tmp.name) / "logs"
         self.s.env["HARNESS_DAILY_LOG_DIR"] = str(logdir)
-        self.s.summary.write_text("run_date,model,where\n2026-10-30,Qwen/Qwen3-8B,benchacct on node7.lab.example.org\n")
+        self.s.sheet.write_text(self.s.sheet.read_text().replace(
+            "Script: page text", "benchacct on node7.lab.example.org", 1))
         res = self.run_publish()
         self.assertEqual(res.pr_urls, [])
         self.assertFalse([a for a in self.fake.argvs() if a[:2] == ["git", "push"] or a[:3] == ["gh", "pr", "create"]])
@@ -835,7 +805,7 @@ class PublishTests(unittest.TestCase):
     def test_local_main_stays_when_this_run_pushed_nothing_and_a_check_failed(self):
         other = Path(self.tmp.name) / "other"
         subprocess.run(["git", "clone", "-q", str(self.s.harness_remote), str(other)], check=True, capture_output=True)
-        for f in (self.s.sheet, self.s.summary, *publish_module.run_file_group(self.s.run_csv)):
+        for f in (self.s.sheet,):
             rel = f.relative_to(self.s.repo)
             (other / rel).parent.mkdir(parents=True, exist_ok=True)
             (other / rel).write_bytes(f.read_bytes())
@@ -886,21 +856,19 @@ NO_CHANGE_HUB = HUB.replace("updated: 2026-10-29", "updated: 2026-10-30").replac
     "Last checked: 30 Oct 2026. No price changed since the 29 Oct 2026 read.")
 CHANGED_LINE = ("Last checked: 30 Oct 2026. Prices changed since the 29 Oct 2026 read, "
                 "see [the 30 Oct 2026 prices](/research/prices/2026-10-30/).")
-PACKAGE = json.dumps({"scripts": {"speed": "node deploy/speed-page.mjs", "test": "node --test"}}) + "\n"
 PAGES_TEST = "const RESEARCH_FILES = ['prices.md', 'prices-2026-10-29.md'];\n"
 PAGE = "content/research/prices-2026-10-30.md"
 GOLDEN = ["node", "--test", "deploy/content.golden.test.mjs"]
-SPEED = ["npm", "run", "speed"]
 
 
 class PricePageOnChangeTests(unittest.TestCase):
-    """The site of PR #65 has a Last checked line on the prices hub, and the site of PR #66 has `npm run speed`."""
+    """The site of PR #65 has a Last checked line on the prices hub."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def setup(self, name, today=None, changed=False, hub=True, script=True):
+    def setup(self, name, today=None, changed=False, hub=True):
         root = Path(self.tmp.name) / name
         root.mkdir()
         s = Setup(root, changed)
@@ -909,16 +877,14 @@ class PricePageOnChangeTests(unittest.TestCase):
         seed = root / "seed"
         if hub:
             (seed / "content/research/prices.md").write_text(HUB)
-        if script:
-            (seed / "package.json").write_text(PACKAGE)
-        if hub or script:
+        if hub:
             git(seed, "add", "-A")
             git(seed, "commit", "-q", "-m", "site with the new parts")
             git(seed, "push", "-q", "origin", "main")
         return s, Fake()
 
-    def publish(self, s, fake, gpu="default"):
-        return publish(DAY, s.repo, s.price, s.gpu if gpu == "default" else gpu, s.env, runner=fake)
+    def publish(self, s, fake):
+        return publish(DAY, s.repo, s.price, s.env, runner=fake)
 
     def tree(self, s):
         return git(s.site_remote, "ls-tree", "-r", "--name-only", BRANCH).splitlines()
@@ -940,16 +906,15 @@ class PricePageOnChangeTests(unittest.TestCase):
         for made in (PAGE, "content/graphics/research/prices-2026-10-30.json",
                      "assets/research-covers/prices-2026-10-30/hero.png"):
             self.assertNotIn(made, tree)
-        for carried in ("assets/research/price-sheet-2026-10-30.csv", "assets/research/speed-2026-10-30.csv",
-                        "content/research/speed.md"):
-            self.assertIn(carried, tree)
+        self.assertIn("assets/research/price-sheet-2026-10-30.csv", tree)
+        self.assertFalse([f for f in tree if "speed" in f])
         self.assertEqual(self.show(s, "content/research/prices.md"), NO_CHANGE_HUB)
         self.assertEqual(self.show(s, "deploy/pages.test.mjs"), PAGES_TEST)
         manifest = json.loads(self.show(s, "deploy/harness-manifest.json"))
         self.assertEqual(manifest["harness"]["commit"], res.harness_sha)
-        self.assertIn("assets/research/speed-2026-10-30.csv", [f["site"] for f in manifest["files"]])
+        self.assertIn("assets/research/price-sheet-2026-10-30.csv", [f["site"] for f in manifest["files"]])
         self.assertEqual(self.site_commands(fake),
-                         ["npm ci", "npm run sync:harness", "npm run harness:check", "npm run speed",
+                         ["npm ci", "npm run sync:harness", "npm run harness:check",
                           "node --test deploy/content.golden.test.mjs", "npm test", "npm run content:check",
                           "npm run seo:check"])
         self.assertIn(Check("price page", PASS, "no price change since 29 Oct 2026, no page"), res.checks)
@@ -960,25 +925,15 @@ class PricePageOnChangeTests(unittest.TestCase):
         body = self.body(s)
         self.assertIn("No price changed since the 29 Oct 2026 read, so no price page was made. "
                       "The prices hub shows the new Last checked line.", body)
-        self.assertIn("Adds the speed summary CSV for 30 Oct 2026 and pins it in the harness manifest. "
-                      "Regenerates the speed page with `npm run speed`.", body)
+        self.assertNotIn("speed", body.lower())
         self.assertNotIn("cover image", body)
         create = next(a for a in fake.argvs() if a[:3] == ["gh", "pr", "create"])
-        self.assertEqual(create[create.index("--title") + 1], "Daily data: prices and V100 runs, 30 Oct 2026")
-
-    def test_speed_page_is_made_after_the_csv_is_in_the_clone_and_committed_with_the_golden_file(self):
-        s, fake = self.setup("speed")
-        self.publish(s, fake)
-        self.assertEqual(self.show(s, "content/research/speed.md"), "---\ntitle: Speed\n---\n- speed-2026-10-30.csv\n")
-        commands = fake.argvs()
-        self.assertEqual(commands.count(SPEED), 1)
-        self.assertEqual(commands.count(GOLDEN), 1)
-        self.assertLess(commands.index(SPEED), commands.index(GOLDEN))
+        self.assertEqual(create[create.index("--title") + 1], "Daily data: prices, 30 Oct 2026")
 
     def test_slack_run_message_on_a_no_change_day_links_no_page(self):
         s, fake = self.setup("slack")
         res = self.publish(s, fake)
-        text = build_run_message(DAY, res.checks, s.sheet, s.prev_sheet, None, [], res.pr_urls, res.draft)
+        text = build_run_message(DAY, res.checks, s.sheet, s.prev_sheet, res.pr_urls, res.draft)
         self.assertIn("• No price changed since 29 Oct 2026.", text.split("\n"))
         self.assertIn("All checks passed", text)
         self.assertIn(f"<{PR_URL}|PR #99>", text)
@@ -1004,7 +959,7 @@ class PricePageOnChangeTests(unittest.TestCase):
                 self.assertIn("## Price pages\n\n- [Prices read on 30 Oct 2026](/research/prices/2026-10-30/).", hub)
                 self.assertIn("'prices-2026-10-30.md']", self.show(s, "deploy/pages.test.mjs"))
                 passed = {c.name for c in res.checks if c.status == PASS}
-                self.assertLessEqual({"price page matches sheet", "cover image", "speed page"}, passed)
+                self.assertLessEqual({"price page matches sheet", "cover image"}, passed)
                 self.assertNotIn("price page", passed)
                 self.assertEqual(fake.argvs().count(GOLDEN), 1)
                 self.assertIn("Adds the 30 Oct 2026 price page and lists it on the prices index.", self.body(s))
@@ -1021,51 +976,161 @@ class PricePageOnChangeTests(unittest.TestCase):
         self.assertEqual(self.show(s, "content/research/prices.md"), NO_CHANGE_HUB)
         self.assertIn(Check("price page", PASS, "no price change since 29 Oct 2026, no page"), res.checks)
 
-    def test_no_speed_page_when_the_gpu_part_did_not_run(self):
-        s, fake = self.setup("nogpu")
-        res = self.publish(s, fake, gpu=None)
-        self.assertNotIn(SPEED, fake.argvs())
-        self.assertNotIn("speed page", [c.name for c in res.checks])
-        self.assertEqual(fake.argvs().count(GOLDEN), 1)
-        self.assertEqual(self.show(s, "content/research/prices.md"), NO_CHANGE_HUB)
-        self.assertIn("No GPU runs were added today.", self.body(s))
-
-    def test_failing_speed_script_fails_with_the_tail_and_no_local_path(self):
-        s, fake = self.setup("speedfail")
-        fake.fail_on = {"npm run speed"}
-        res = self.publish(s, fake)
-        self.assertTrue(res.draft)
-        failed = next(c for c in res.checks if c.name == "speed page")
-        self.assertEqual(failed.status, FAIL)
-        self.assertEqual(failed.detail, "`npm run speed` failed: npm run speed broke at <path>")
-        self.assertIn("| speed page | FAIL |", self.body(s))
-        self.assertNotIn("/Users/someone", self.body(s))
-        self.assertNotIn("Regenerates the speed page", self.body(s))
-
-    def test_site_without_the_line_or_the_script_keeps_the_old_behaviour_for_that_part(self):
+    def test_site_without_the_line_keeps_the_old_behaviour(self):
         old_line = Check("price page", FLAG, "the site has no Last checked line in content/research/prices.md yet, "
                                              "so a price page is made even when no price changed")
-        no_script = Check("speed page", FLAG, "the site has no speed script yet")
-        cases = {"neither": (False, False), "line only": (True, False), "script only": (False, True)}
-        for case, (hub, script) in cases.items():
-            with self.subTest(case=case):
-                s, fake = self.setup(case.replace(" ", "-"), hub=hub, script=script)
-                res = self.publish(s, fake)
-                self.assertFalse(res.draft, [c for c in res.checks if c.status == FAIL])
-                self.assertEqual(PAGE in self.tree(s), not hub)
-                self.assertEqual(old_line in res.checks, not hub)
-                self.assertEqual(no_script in res.checks, not script)
-                self.assertEqual(SPEED in fake.argvs(), script)
-                self.assertEqual(fake.argvs().count(GOLDEN), 1)
-                if not hub:
-                    self.assertNotIn("Last checked", self.show(s, "content/research/prices.md"))
-                    self.assertIn("- price page: the site has no Last checked line", self.body(s))
-                if not script:
-                    self.assertIn("- speed page: the site has no speed script yet", self.body(s))
+        s, fake = self.setup("no-line", hub=False)
+        res = self.publish(s, fake)
+        self.assertFalse(res.draft, [c for c in res.checks if c.status == FAIL])
+        self.assertIn(PAGE, self.tree(s))
+        self.assertIn(old_line, res.checks)
+        self.assertEqual(fake.argvs().count(GOLDEN), 1)
+        self.assertNotIn("Last checked", self.show(s, "content/research/prices.md"))
+        self.assertIn("- price page: the site has no Last checked line", self.body(s))
 
 
 BRANCH = "daily-2026-10-30"
 JOB_COMMIT = "Daily price pages: prices read 30 Oct 2026"
+
+
+class SitePrReasonTests(unittest.TestCase):
+    """site_pr_reasons: when a site pull request is needed at all."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.major = {(p, m) for p, m, *_ in MAIN}
+        self.not_refresh_day = mock.patch.object(publish_module, "REFRESH_WEEKDAY", (DAY.weekday() + 1) % 7)
+        self.not_refresh_day.start()
+        self.addCleanup(self.not_refresh_day.stop)
+
+    def sheets(self, today):
+        prev = self.dir / "prev.csv"
+        now = self.dir / "now.csv"
+        write_sheet(prev, PREV, MAIN + OTHER + [STEP])
+        write_sheet(now, DAY, today)
+        return now, prev
+
+    def reasons(self, today, day=DAY):
+        now, prev = self.sheets(today)
+        return publish_module.site_pr_reasons(day, now, prev, self.major)
+
+    def test_no_change_on_an_ordinary_day_needs_no_pull_request(self):
+        self.assertEqual(self.reasons(MAIN + OTHER + [STEP]), [])
+
+    def test_the_weekly_refresh_day_needs_one_when_nothing_changed(self):
+        with mock.patch.object(publish_module, "REFRESH_WEEKDAY", DAY.weekday()):
+            got = self.reasons(MAIN + OTHER + [STEP])
+        self.assertEqual(len(got), 1)
+        self.assertIn("Monday", got[0])
+
+    def test_a_price_change_needs_one_even_for_a_model_that_is_not_major(self):
+        other = [(p, m, i, "9") if m == "openai/gpt-oss-20b" else (p, m, i, o) for p, m, i, o in OTHER]
+        got = self.reasons(MAIN + other + [STEP])
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith("a price changed: Groq openai/gpt-oss-20b"))
+
+    def test_a_major_row_removed_or_added_needs_one(self):
+        removed = self.reasons([r for r in MAIN if r[1] != "gpt-6.1-sol"] + OTHER + [STEP])
+        self.assertTrue(any(r.startswith("a major model row was removed: OpenAI gpt-6.1-sol") for r in removed), removed)
+        newer = ("OpenAI", "gpt-6.2-sol", "3", "12")
+        self.major.add(newer[:2])
+        added = self.reasons(MAIN + [newer] + OTHER + [STEP])
+        self.assertTrue(any(r.startswith("a major model row was added: OpenAI gpt-6.2-sol") for r in added), added)
+
+    def test_a_new_step_row_of_a_major_model_counts_as_an_added_row(self):
+        step = ("OpenAI", "gpt-6.1-sol from 2027-01-01", "3", "12")
+        got = self.reasons(MAIN + OTHER + [STEP, step])
+        self.assertTrue(any("a major model row was added" in r and "gpt-6.1-sol from 2027-01-01" in r for r in got), got)
+
+    def test_only_the_first_three_price_changes_are_named(self):
+        got = self.reasons([(p, m, i, str(int(o) + 1)) for p, m, i, o in MAIN] + OTHER + [STEP])
+        self.assertIn("and 1 more", got[0])
+
+    def test_the_real_major_list_is_valid_and_names_rows_of_the_last_sheet(self):
+        major = publish_module.load_major_models()
+        self.assertGreater(len(major), 10)
+        with open(Path(__file__).resolve().parent.parent / "prices" / "sources.json", encoding="utf-8") as f:
+            cfg = json.load(f)
+        read = {(page["provider"], m["model"]) for page in cfg["pages"] for m in page["models"]}
+        self.assertEqual(sorted(major - read), [])
+
+
+class DataOnlyDayTests(unittest.TestCase):
+    """A day with no reason for a site pull request pushes the data and opens nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.object(publish_module, "REFRESH_WEEKDAY", (DAY.weekday() + 1) % 7)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.s, self.fake = Setup(self.tmp.name), Fake()
+
+    def run_publish(self, price=None):
+        return publish(DAY, self.s.repo, price or self.s.price, self.s.env, runner=self.fake)
+
+    def test_the_data_is_pushed_and_no_site_work_is_done(self):
+        res = self.run_publish()
+        self.assertEqual((res.pr_urls, res.draft), ([], False))
+        self.assertIn("no price changed", res.skipped)
+        self.assertEqual(git(self.s.harness_remote, "log", "--format=%s", "-2").splitlines(),
+                         ["Add price sheet read by the script on 30 Oct 2026", "first"])
+        self.assertEqual(res.harness_sha, git(self.s.harness_remote, "rev-parse", "main"))
+        self.assertEqual(git(self.s.site_remote, "branch", "--list", BRANCH), "")
+        used = [a[0] for a in self.fake.argvs()]
+        self.assertNotIn("npm", used)
+        self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in self.fake.argvs()])
+        self.assertIn("No site pull request today", res.text)
+        self.assertEqual(temp_refs(self.s.repo), ("", 1))
+
+    def test_a_second_run_finds_the_data_already_public(self):
+        self.run_publish()
+        res = self.run_publish()
+        self.assertEqual(res.pr_urls, [])
+        self.assertIn(Check("harness push", PASS, "origin main already holds the day's data, so nothing was committed or pushed"),
+                      res.checks)
+
+    def test_a_failed_check_pushes_nothing_and_keeps_a_local_report(self):
+        bad = PriceResult(DAY, self.s.sheet, self.s.prev_sheet, [Check("price read", FAIL, "page down")])
+        res = self.run_publish(bad)
+        self.assertEqual((res.pr_urls, res.skipped), ([], ""))
+        self.assertEqual(git(self.s.harness_remote, "log", "--format=%s", "-3").splitlines(), ["first"])
+        self.assertIn("No pull request was opened.", res.text)
+        self.assertTrue(any(c.name == "harness push" and c.status == FLAG for c in res.checks))
+
+
+class TrackerStepTests(PricePageOnChangeTests):
+    """npm run tracker runs when a price or a major row changed, and only when the site has the script."""
+
+    def with_tracker(self, s, name):
+        seed = Path(self.tmp.name) / name / "seed"
+        (seed / "package.json").write_text(json.dumps({"scripts": {"tracker": "node deploy/tracker.mjs"}}))
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "site with a tracker script")
+        git(seed, "push", "-q", "origin", "main")
+
+    def test_tracker_runs_on_a_price_change_when_the_site_has_the_script(self):
+        s, fake = self.setup("t1", changed=True)
+        self.with_tracker(s, "t1")
+        res = self.publish(s, fake)
+        self.assertIn("npm run tracker", self.site_commands(fake))
+        self.assertIn(Check("tracker page", PASS, "the price tracker page regenerated with npm run tracker"), res.checks)
+
+    def test_a_site_without_the_script_gets_a_flag_not_a_failure(self):
+        s, fake = self.setup("t2", changed=True)
+        res = self.publish(s, fake)
+        self.assertNotIn("npm run tracker", self.site_commands(fake))
+        self.assertIn(Check("tracker page", FLAG, "the site has no tracker script yet"), res.checks)
+        self.assertFalse(res.draft)
+
+    def test_tracker_does_not_run_on_a_weekly_refresh_alone(self):
+        s, fake = self.setup("t3")
+        self.with_tracker(s, "t3")
+        res = self.publish(s, fake)
+        self.assertNotIn("npm run tracker", self.site_commands(fake))
+        self.assertNotIn("tracker page", [c.name for c in res.checks])
 
 
 class StrandedBranchTests(unittest.TestCase):
@@ -1103,7 +1168,7 @@ class StrandedBranchTests(unittest.TestCase):
 
     def test_a_branch_of_one_job_commit_is_deleted_and_built_again(self):
         s, fake, old = self.setup("safe")
-        res = publish(DAY, s.repo, s.price, s.gpu, s.env, runner=fake)
+        res = publish(DAY, s.repo, s.price, s.env, runner=fake)
         self.assertFalse(res.draft)
         self.assertEqual(res.pr_urls, [PR_URL])
         compare = [a for a in fake.argvs() if a[:2] == ["gh", "api"]]
@@ -1131,7 +1196,7 @@ class StrandedBranchTests(unittest.TestCase):
             with self.subTest(case=case):
                 s, fake, old = self.setup(f"case{i}", **kw)
                 fake.api_fails = case == "gh failure"
-                res = publish(DAY, s.repo, s.price, s.gpu, s.env, runner=fake)
+                res = publish(DAY, s.repo, s.price, s.env, runner=fake)
                 self.assertTrue(res.draft)
                 self.assertEqual(res.pr_urls, [PR_URL])
                 self.assertTrue([a for a in fake.argvs() if a[:2] == ["gh", "api"]], "the branch was compared")
@@ -1164,7 +1229,7 @@ class CoverTests(unittest.TestCase):
         self.fake = Fake()
 
     def run_publish(self):
-        return publish(DAY, self.s.repo, self.s.price, self.s.gpu, self.s.env, runner=self.fake)
+        return publish(DAY, self.s.repo, self.s.price, self.s.env, runner=self.fake)
 
     def site_branch(self, path):
         return git(self.s.site_remote, "show", f"daily-2026-10-30:{path}")
