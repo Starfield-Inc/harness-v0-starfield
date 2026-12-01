@@ -576,6 +576,8 @@ class RepoConfigTests(unittest.TestCase):
         want = [(p, m, MISTRAL_HTML if m == "Mistral Small 4" else u) for p, m, u in want
                 if m != "grok-build-0.1" and p != "Fireworks"]  # Fireworks terms do not allow the read
         want.append(("Mistral", "Mistral Large 4", MISTRAL_HTML))
+        # Claude Fable 5.2 was added on 1 Dec 2026, for the reads from 2 Dec 2026 on.
+        want.append(("Anthropic", "Claude Fable 5.2", "https://claude.com/pricing"))
         got = [(p["provider"], m["model"], p["url"]) for p in self.cfg["pages"] for m in p["models"]]
         got += [(p["provider"], c["model"], c["source_url"])
                 for p in self.cfg["pages"] for c in p.get("carried", [])]

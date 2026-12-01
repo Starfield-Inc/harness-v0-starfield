@@ -231,7 +231,7 @@ def build_table(today_path, previous_path=None, main_models_path=DEFAULT_MAIN_MO
     gone = [f"{r['provider']} {r['model']}" for r in previous_rows
             if (r["provider"], r["model"]) not in by_key]
     if gone:
-        lines += ["", f"Not read today: {', '.join(gone)}."]
+        lines += ["", f"No longer in the sheet: {', '.join(gone)}."]
     if with_carried_notes:
         for note in carried_notes(models):
             lines += ["", note]

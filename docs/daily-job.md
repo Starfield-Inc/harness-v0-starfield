@@ -89,7 +89,10 @@ The job reads the prices every day and commits the price sheet and the manifest 
 On every read, with a change or not, the job sets `updated:` in the front matter of `content/research/prices.md` to the read date and rewrites the one line that starts with `Last checked:`. Both dates come from the read dates of the two sheets.
 
 - No change: `Last checked: 3 Nov 2026. No price changed since the 2 Nov 2026 read.`
-- A change: `Last checked: 4 Nov 2026. Prices changed since the 3 Nov 2026 read, see [the 4 Nov 2026 prices](/research/prices/2026-11-04/).`
+- A price change: `Last checked: 4 Nov 2026. Prices changed since the 3 Nov 2026 read, see [the 4 Nov 2026 prices](/research/prices/2026-11-04/).`
+- Only rows added or removed: `Last checked: 4 Nov 2026. No price changed since the 3 Nov 2026 read, but the rows of the sheet did, see [the 4 Nov 2026 prices](/research/prices/2026-11-04/).`
+
+A model that joins or leaves the sheet is never counted as a price change. The price page, its index line and Slack message A name added and removed models apart from price changes. When the job copies the Notes of the earlier price page, it leaves out any line that names a model that `prices/row-changes.json` lists as removed and that is not in today's sheet.
 
 On a day with no change, the cover, the page check `price page matches sheet`, the index line and the `pages.test.mjs` entry are left out, and they are not listed as checks. The PASS check `price page` says "no price change since D Mon YYYY, no page". The pull request says "No price changed since the D Mon YYYY read, so no price page was made. The prices hub shows the new Last checked line." The title stays the same. Slack message A says "No price changed since D Mon YYYY." and links only the pull request.
 

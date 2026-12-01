@@ -857,6 +857,8 @@ NO_CHANGE_HUB = HUB.replace("updated: 2026-10-29", "updated: 2026-10-30").replac
 CHANGED_LINE = ("Last checked: 30 Oct 2026. Prices changed since the 29 Oct 2026 read, "
                 "see [the 30 Oct 2026 prices](/research/prices/2026-10-30/).")
 PAGES_TEST = "const RESEARCH_FILES = ['prices.md', 'prices-2026-10-29.md'];\n"
+ROWS_ONLY_LINE = ("Last checked: 30 Oct 2026. No price changed since the 29 Oct 2026 read, but the rows of the sheet did, "
+                  "see [the 30 Oct 2026 prices](/research/prices/2026-10-30/).")
 PAGE = "content/research/prices-2026-10-30.md"
 GOLDEN = ["node", "--test", "deploy/content.golden.test.mjs"]
 
@@ -954,7 +956,12 @@ class PricePageOnChangeTests(unittest.TestCase):
                 self.assertIn("content/graphics/research/prices-2026-10-30.json", tree)
                 hub = self.show(s, "content/research/prices.md")
                 self.assertIn("updated: 2026-10-30\n", hub)
-                self.assertIn("\n" + CHANGED_LINE + "\n", hub)
+                self.assertIn("\n" + (CHANGED_LINE if case == "price changed" else ROWS_ONLY_LINE) + "\n", hub)
+                tail = {"price changed": "1 price changed since the 29 Oct 2026 read.",
+                        "model added": "No price changed since the 29 Oct 2026 read. 1 model added.",
+                        "model removed": "No price changed since the 29 Oct 2026 read. 1 model removed.",
+                        "step row removed": "No price changed since the 29 Oct 2026 read."}[case]
+                self.assertIn(f"(/research/prices/2026-10-30/). {tail}\n", hub)
                 self.assertEqual(hub.count("Last checked:"), 1)
                 self.assertIn("## Price pages\n\n- [Prices read on 30 Oct 2026](/research/prices/2026-10-30/).", hub)
                 self.assertIn("'prices-2026-10-30.md']", self.show(s, "deploy/pages.test.mjs"))
@@ -991,6 +998,46 @@ class PricePageOnChangeTests(unittest.TestCase):
 
 BRANCH = "daily-2026-10-30"
 JOB_COMMIT = "Daily price pages: prices read 30 Oct 2026"
+
+
+class ModelChangeTests(unittest.TestCase):
+    """A model that joins or leaves the sheet is reported as that, never as a price change."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = Path(self.tmp.name)
+        self.prev, self.now = d / "prev.csv", d / "now.csv"
+        write_sheet(self.prev, PREV, MAIN + OTHER + [STEP])
+        newer = ("Anthropic", "Claude Fable 5.2", "8", "40")
+        write_sheet(self.now, DAY, MAIN + [OTHER[1], newer, STEP])
+
+    def test_added_and_removed_models_are_not_price_changes(self):
+        self.assertEqual(price_changes(self.now, self.prev), [])
+        self.assertEqual(publish_module.model_changes(self.now, self.prev),
+                         (["Anthropic Claude Fable 5.2"], ["Groq openai/gpt-oss-20b"]))
+
+    def test_the_sentence_and_the_index_line_name_them_apart_from_prices(self):
+        added, removed = publish_module.model_changes(self.now, self.prev)
+        self.assertEqual(publish_module.change_sentence(PREV, [], added, removed),
+                         "No price changed since the 29 Oct 2026 read. Added to the sheet: Anthropic Claude Fable 5.2. "
+                         "No longer in the sheet: Groq openai/gpt-oss-20b.")
+        self.assertTrue(index_line(DAY, PREV, ["x: input $1 -> $2"], added, removed).endswith(
+            "1 price changed since the 29 Oct 2026 read. 1 model added. 1 model removed."))
+
+    def test_the_slack_lines_name_them(self):
+        from harness.slack_notify import price_lines
+        self.assertEqual(price_lines(self.now, self.prev), [
+            "• No price changed since 29 Oct 2026.", "• Added to the sheet: Anthropic Claude Fable 5.2",
+            "• No longer in the sheet: Groq openai/gpt-oss-20b"])
+
+    def test_a_note_about_a_model_that_has_left_is_not_copied(self):
+        notes = ("- For xAI grok-4.7 and grok-build-0.1, a caveat.\n- A note about openai/gpt-oss-20b-mini stays.\n"
+                 "- A note about Mistral Small 4 stays.")
+        gone = {("xAI", "grok-build-0.1"), ("Groq", "openai/gpt-oss-20b"), ("Mistral", "Mistral Small 4")}
+        out = publish_module._notes_with_carried(notes, self.now, gone)
+        self.assertEqual(out.split("\n"), ["- A note about openai/gpt-oss-20b-mini stays.",
+                                           "- A note about Mistral Small 4 stays."])
 
 
 class SitePrReasonTests(unittest.TestCase):

@@ -10,7 +10,7 @@ python3 -m harness.price_reader
 
 It needs only the Python standard library. Options: `--config` (default `prices/sources.json`) and `--out-dir` (default `data/prices`).
 
-Run it once a day. It sends one request per page, with no retry and no crawling. There are 9 page addresses for 27 models, plus 2 carried-forward Mistral rows (see below), and Google adds a row for each scheduled price change shown on its page, so a sheet has about 31 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
+Run it once a day. It sends one request per page, with no retry and no crawling. There are 9 page addresses for 28 models, plus 2 carried-forward Mistral rows (see below), and Google adds a row for each scheduled price change shown on its page, so a sheet has about 31 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
 
 The User-Agent names the project and gives a contact address.
 

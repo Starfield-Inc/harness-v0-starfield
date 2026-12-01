@@ -8,6 +8,13 @@
       "unit_check": "/ MTok",
       "models": [
         {
+          "model": "Claude Fable 5.2",
+          "mode": "text",
+          "anchor": "Fable 5.2\n",
+          "input": "Input\\n(?:Prompts[^\\n]*\\n)?\\$(?P<value>[\\d.]+) / MTok",
+          "output": "Output\\n(?:Prompts[^\\n]*\\n)?\\$(?P<value>[\\d.]+) / MTok"
+        },
+        {
           "model": "Claude Opus 5.5",
           "mode": "text",
           "anchor": "Opus 5.5\n",

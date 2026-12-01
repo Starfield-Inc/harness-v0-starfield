@@ -26,5 +26,15 @@
       ]
     ],
     "note": "xAI no longer lists grok-build-0.1 on its models page; Fireworks is no longer read because its terms do not allow it"
+  },
+  "2026-12-02": {
+    "added": [
+      [
+        "Anthropic",
+        "Claude Fable 5.2"
+      ]
+    ],
+    "removed": [],
+    "note": "Anthropic's pricing page lists Claude Fable 5.2, added to the major models"
   }
 }

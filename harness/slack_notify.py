@@ -19,7 +19,7 @@ from pathlib import Path
 
 from harness.checks import FAIL, FLAG
 from harness.daily_types import is_dry_run
-from harness.publish import fmt_day, price_changes
+from harness.publish import fmt_day, model_changes, price_changes
 from harness.price_table import read_sheet
 from harness.scrub import scrub
 
@@ -79,15 +79,18 @@ def price_lines(price_sheet, previous_price_sheet) -> list[str]:
         return ["• Prices were read, but there is no earlier sheet to compare with."]
     try:
         changes = price_changes(price_sheet, previous_price_sheet)
+        added, removed = model_changes(price_sheet, previous_price_sheet)
         since = fmt_day(read_sheet(previous_price_sheet)[0])
     except Exception:
         return ["• The price sheets could not be read."]
+    rows = [f"• {label}: {_esc(', '.join(names))}" for label, names in
+            (("Added to the sheet", added), ("No longer in the sheet", removed)) if names]
     if not changes:
-        return [f"• No price changed since {since}."]
+        return [f"• No price changed since {since}.", *rows]
     lines = [f"• Prices changed since {since}:"]
     lines += [f"    • {_esc(c.replace(' -> ', ' to '))}" for c in changes[:MAX_PRICE_LINES]]
     lines += [f"    • {m}" for m in _more(MAX_PRICE_LINES, len(changes), "changes")]
-    return lines
+    return lines + rows
 
 
 def _check_lines(title, checks, cap):

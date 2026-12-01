@@ -182,11 +182,11 @@ class Changes(Case):
     def test_gone_models_listed_under_table(self):
         prev = self.prev_rows() + [row(PREV, "C", "old1", 1, 1), row(PREV, "E", "old2", 1, 1)]
         out = self.build(prev_rows=prev)
-        self.assertIn("Not read today: C old1, E old2.", out)
-        self.assertLess(out.index("## All other models"), out.index("Not read today"))
+        self.assertIn("No longer in the sheet: C old1, E old2.", out)
+        self.assertLess(out.index("## All other models"), out.index("No longer in the sheet"))
 
     def test_no_gone_line_when_nothing_gone(self):
-        self.assertNotIn("Not read today", self.build())
+        self.assertNotIn("No longer in the sheet", self.build())
 
     def test_any_earlier_date_works(self):
         prev = [r.replace(PREV, "2026-09-01") for r in self.prev_rows()]
@@ -204,7 +204,7 @@ class StepRows(Case):
 
     def test_step_row_not_reported_as_gone(self):
         prev = self.prev_rows() + [row(PREV, "A", "m1 from 2026-11-01", 3, 15)]
-        self.assertNotIn("Not read today", self.build(prev_rows=prev))
+        self.assertNotIn("No longer in the sheet", self.build(prev_rows=prev))
 
     def test_step_row_without_base_model_refused(self):
         t = self.today_rows() + [row(TODAY, "A", "zzz from 2026-12-01", 4, 20)]

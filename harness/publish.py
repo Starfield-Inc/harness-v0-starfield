@@ -139,17 +139,26 @@ def _github_slug(url):
 # ---------------------------------------------------------------------------------------------
 
 def price_changes(today_sheet, previous_sheet):
-    """One text per row that differs from the earlier read, or that is gone."""
+    """One text per model whose price differs from the earlier read. A model added to or gone from the sheet is
+    not a price change; see model_changes."""
     _, today_rows = read_sheet(today_sheet)
     _, prev_rows = read_sheet(previous_sheet)
     today, _ = split_steps(today_rows, str(today_sheet))
     prev, _ = split_steps(prev_rows, str(previous_sheet))
     before = {(r["provider"], r["model"]): r for r in prev}
-    out = [f"{r['provider']} {r['model']}: {c}" for r in today if not r["carried_from"]
-           and (c := change_text(r, before.get((r["provider"], r["model"])))) != "no change"]
-    now = {(r["provider"], r["model"]) for r in today}
-    out += [f"{r['provider']} {r['model']}: not read today" for r in prev if (r["provider"], r["model"]) not in now]
-    return out
+    return [f"{r['provider']} {r['model']}: {c}" for r in today if not r["carried_from"]
+            and (r["provider"], r["model"]) in before
+            and (c := change_text(r, before[(r["provider"], r["model"])])) != "no change"]
+
+
+def model_changes(today_sheet, previous_sheet):
+    """(added, removed): the models that are new in today's sheet and those that left it, as "Provider model"."""
+    names = []
+    for sheet in (today_sheet, previous_sheet):
+        models, _ = split_steps(read_sheet(sheet)[1], str(sheet))
+        names.append([f"{r['provider']} {r['model']}" for r in models])
+    today, prev = names
+    return [n for n in today if n not in prev], [n for n in prev if n not in today]
 
 
 def sheet_changed(today_sheet, previous_sheet):
@@ -178,8 +187,7 @@ def site_pr_reasons(day, today_sheet, previous_sheet, major):
     A price changed, a major model row was added or removed, or it is Monday (the weekly refresh that
     keeps the Last checked line fresh)."""
     reasons = []
-    # A row that is gone is a row change, judged for major models only below, not a price change.
-    changes = [c for c in price_changes(today_sheet, previous_sheet) if not c.endswith(": not read today")]
+    changes = price_changes(today_sheet, previous_sheet)
     if changes:
         reasons.append("a price changed: " + "; ".join(changes[:3]) + (f" and {len(changes) - 3} more" if len(changes) > 3 else ""))
     now, before = _major_keys(today_sheet, major), _major_keys(previous_sheet, major)
@@ -192,25 +200,41 @@ def site_pr_reasons(day, today_sheet, previous_sheet, major):
     return reasons
 
 
-def last_checked_line(read_day, previous_day, changed, page_day):
+def last_checked_line(read_day, previous_day, changed, page_day, prices_changed=True):
+    """changed: the sheet differs. prices_changed: a price differs, not only the list of models."""
     if not changed:
         return f"Last checked: {fmt_day(read_day)}. No price changed since the {fmt_day(previous_day)} read."
-    return (f"Last checked: {fmt_day(read_day)}. Prices changed since the {fmt_day(previous_day)} read, "
+    since = f"since the {fmt_day(previous_day)} read"
+    what = f"Prices changed {since}" if prices_changed else f"No price changed {since}, but the rows of the sheet did"
+    return (f"Last checked: {fmt_day(read_day)}. {what}, "
             f"see [the {fmt_day(page_day)} prices](/research/prices/{page_day.isoformat()}/).")
 
 
-def change_sentence(previous_day, changes):
+def change_sentence(previous_day, changes, added=(), removed=()):
     if not changes:
-        return f"No price changed since the {fmt_day(previous_day)} read."
-    return f"Prices changed since the {fmt_day(previous_day)} read: {'; '.join(changes)}."
+        text = f"No price changed since the {fmt_day(previous_day)} read."
+    else:
+        text = f"Prices changed since the {fmt_day(previous_day)} read: {'; '.join(changes)}."
+    if added:
+        text += f" Added to the sheet: {_join(list(added))}."
+    if removed:
+        text += f" No longer in the sheet: {_join(list(removed))}."
+    return text
 
 
-def index_line(day, previous_day, changes):
+def _count(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def index_line(day, previous_day, changes, added=(), removed=()):
     if not changes:
         tail = f"No price changed since the {fmt_day(previous_day)} read."
     else:
-        n = len(changes)
-        tail = f"{n} {'price' if n == 1 else 'prices'} changed since the {fmt_day(previous_day)} read."
+        tail = f"{_count(len(changes), 'price', 'prices')} changed since the {fmt_day(previous_day)} read."
+    if added:
+        tail += f" {_count(len(added), 'model', 'models')} added."
+    if removed:
+        tail += f" {_count(len(removed), 'model', 'models')} removed."
     return f"- [Prices read on {fmt_day(day)}](/research/prices/{day.isoformat()}/). {tail}"
 
 
@@ -257,15 +281,28 @@ def notes_from_page(page_text):
     return m.group(1) if m else None
 
 
-def _notes_with_carried(notes, today_sheet):
-    """The copied notes with yesterday's carried-forward lines replaced by today's."""
+def removed_models(path):
+    """(provider, model) of every row that row-changes.json lists as removed, on any date."""
+    try:
+        entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {tuple(k) for e in entries.values() if isinstance(e, dict) for k in e.get("removed", [])}
+
+
+def _notes_with_carried(notes, today_sheet, gone=()):
+    """The copied notes with yesterday's carried-forward lines replaced by today's, and without any line that
+    names a model that has left the sheet (`gone` holds (provider, model) pairs)."""
     _, rows = read_sheet(today_sheet)
-    lines = [line for line in notes.split("\n") if not CARRIED_NOTE.fullmatch(line.removeprefix("- "))]
+    here = {r["model"] for r in rows}
+    left = [model for _, model in gone if model not in here]
+    lines = [line for line in notes.split("\n") if not CARRIED_NOTE.fullmatch(line.removeprefix("- "))
+             and not any(re.search(rf"(?<![\w.-]){re.escape(m)}(?![\w-]|\.\w)", line) for m in left)]
     return "\n".join(lines + [f"- {note}" for note in carried_notes(rows)])
 
 
 def render_price_page(today_sheet, previous_sheet, scripted_days, notes, sheet_repo_dir,
-                      harness_repo_url, main_models=DEFAULT_MAIN_MODELS):
+                      harness_repo_url, main_models=DEFAULT_MAIN_MODELS, gone=()):
     """The day's price page, in the wording of the 30 Oct 2026 page. Numbers come from the two sheets only."""
     today, _ = read_sheet(today_sheet)
     prev, _ = read_sheet(previous_sheet)
@@ -288,7 +325,7 @@ author: starfield-research
 draft: false
 canonical: https://starfield.net/research/prices/{iso}/
 ---
-Prices read on {t}. The Change column compares each price with the read on {p}. {change_sentence(prev, changes)} Every price is published by its provider. This is not a ranking of models, and a price does not say how good a model is.
+Prices read on {t}. The Change column compares each price with the read on {p}. {change_sentence(prev, changes, *model_changes(today_sheet, previous_sheet))} Every price is published by its provider. This is not a ranking of models, and a price does not say how good a model is.
 
 We read each price from the provider's own pricing page. We do not use third-party price trackers. [How Model Watch gets its numbers](/research/methodology/) has the full method.
 
@@ -298,7 +335,7 @@ These are standard short-prompt prices only. Prices from different dates never s
 
 ## Notes
 
-{_notes_with_carried(notes, today_sheet)}
+{_notes_with_carried(notes, today_sheet, gone)}
 
 ## Data
 
@@ -911,7 +948,7 @@ def _build_site(day, repo, price_result, inputs, header, sha, committed, data_di
     else:
         own.append(Check("price page", PASS, f"no price change since {fmt_day(previous_day)}, no page"))
     if has_last_checked:
-        _set_last_checked(clone, read_day, last_checked_line(read_day, previous_day, changed, day))
+        _set_last_checked(clone, read_day, last_checked_line(read_day, previous_day, changed, day, bool(changes)))
     repo_url = _update_manifest(clone, sha, additions)
     if changes:
         flags_extra.append(Check("price changes", FLAG, "; ".join(changes)))
@@ -952,7 +989,7 @@ def _build_site(day, repo, price_result, inputs, header, sha, committed, data_di
     hub = " The prices hub shows the new Last checked line." if has_last_checked else ""
     if make_page:
         summary = [*header, f"Adds the {fmt_day(day)} price page and lists it on the prices index. "
-                            f"{change_sentence(previous_day, changes)}{hub}"]
+                            f"{change_sentence(previous_day, changes, *model_changes(price_result.sheet, price_result.previous_sheet))}{hub}"]
     else:
         summary = [*header, f"No price changed since the {fmt_day(previous_day)} read, so no price page was made.{hub}"]
     if cover:
@@ -983,9 +1020,11 @@ def _write_price_page(clone, day, repo, price_result, previous_day, changes, har
             flags.append(Check("previous page", FLAG,
                                f"The newest earlier page is {previous_page.name}, but the Change column compares with the {fmt_day(previous_day)} sheet."))
     page_text = render_price_page(price_result.sheet, price_result.previous_sheet, _scripted_days(repo, day),
-                                  notes or DEFAULT_NOTES, sheet_dir, harness_url)
+                                  notes or DEFAULT_NOTES, sheet_dir, harness_url,
+                                  gone=removed_models(repo / "prices" / "row-changes.json"))
     (clone / "content" / "research" / f"prices-{day.isoformat()}.md").write_text(page_text, encoding="utf-8")
-    _add_index_line(clone, day, index_line(day, previous_day, changes))
+    _add_index_line(clone, day, index_line(day, previous_day, changes,
+                                           *model_changes(price_result.sheet, price_result.previous_sheet)))
     _add_to_pages_test(clone, day)
     problems = compare_page_to_sheet(page_text, price_result.sheet, price_result.previous_sheet)
     check = Check("price page matches sheet", FAIL if problems else PASS,
