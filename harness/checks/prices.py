@@ -27,15 +27,19 @@ def _load(path: Path):
         return [], [], f"cannot read {path.name}: {e}"
 
 
-def _load_row_changes(path: Path, day):
-    """Return (accepted change listed for day, error). The change is {"added", "removed", "note"}."""
+def _load_row_changes(path: Path, day, since=None):
+    """Return (accepted changes for this sheet, error). The change is {"added", "removed", "note"}.
+    It holds every entry dated after `since` (the previous sheet's date) up to `day`, because a change listed
+    on a day with no sheet first shows on the next sheet. With no `since`, only the entry for `day` counts."""
     try:
-        entry = json.loads(Path(path).read_text(encoding="utf-8")).get(day)
-        if entry is None:
+        listed = json.loads(Path(path).read_text(encoding="utf-8"))
+        dates = [d for d in sorted(listed) if d == day or (since and day and since < d <= day)]
+        if not dates:
             return None, None
-        return {"added": {tuple(k) for k in entry.get("added", [])},
-                "removed": {tuple(k) for k in entry.get("removed", [])},
-                "note": entry["note"]}, None
+        entries = [listed[d] for d in dates]
+        return {"added": {tuple(k) for e in entries for k in e.get("added", [])},
+                "removed": {tuple(k) for e in entries for k in e.get("removed", [])},
+                "note": "; ".join(e["note"] for e in entries)}, None
     except (OSError, ValueError, AttributeError, TypeError, KeyError) as e:
         return None, f"cannot read {Path(path).name}: {type(e).__name__}: {e}"
 
@@ -217,7 +221,8 @@ def check_price_sheet(today: Path, previous: Path, row_changes: Path = DEFAULT_R
         sheets[label] = {"path": path, "header": header, "rows": rows, "error": error}
     m = FILE_DATE.fullmatch(Path(today).name)
     day = m.group(1) if m else None
-    accepted, error = _load_row_changes(row_changes, day)
+    before = FILE_DATE.fullmatch(Path(previous).name)
+    accepted, error = _load_row_changes(row_changes, day, before.group(1) if before else None)
     sheets["today"].update(accepted=accepted, accepted_date=day)
     sheets["changes"] = {"error": error}
     checks = []

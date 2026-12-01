@@ -10,7 +10,7 @@ python3 -m harness.price_reader
 
 It needs only the Python standard library. Options: `--config` (default `prices/sources.json`) and `--out-dir` (default `data/prices`).
 
-Run it once a day. It sends one request per page, with no retry and no crawling. There are 10 page addresses for 29 models, plus 2 carried-forward Mistral rows (see below), and Google adds a row for each scheduled price change shown on its page, so a sheet has about 33 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
+Run it once a day. It sends one request per page, with no retry and no crawling. There are 9 page addresses for 27 models, plus 2 carried-forward Mistral rows (see below), and Google adds a row for each scheduled price change shown on its page, so a sheet has about 31 rows. If a sheet for today's UTC date already exists, it stops before it sends any request and leaves the file alone.
 
 The User-Agent names the project and gives a contact address.
 
@@ -43,7 +43,7 @@ Why the label: the price is still one Mistral published, so the label starts wit
 
 A carried row is valid only while the model is absent from the page. If the page names the model again, the run fails and asks the owner to remove the `carried` entry and read the model from the page. This way an old price never stands in for a real one.
 
-When a provider adds or drops a model, the `same rows` check fails unless the change is listed in `prices/row-changes.json` for that sheet's date. The 2026-11-02 entry lists the new Mistral Large 4 row.
+When a provider adds or drops a model, the `same rows` check fails unless the change is listed in `prices/row-changes.json` under a date after the previous sheet's date, up to and including this sheet's date. The 2026-11-02 entry lists the new Mistral Large 4 row.
 
 ## Rows the reader cannot read
 
@@ -87,7 +87,7 @@ The reader never guesses a price. The only old values on a sheet are the carried
 
 Each pricing page was checked once for robots rules and for terms about automated reads and about copying. This is research for a person to read, not legal advice. The job reads each page once a day with one plain request, names itself in the User-Agent, and publishes only the price numbers with the source page named and linked.
 
-No provider's robots.txt blocks its pricing page. No terms clearly forbid the read. The verdicts:
+No provider's robots.txt blocks its pricing page. Fireworks is no longer read (see its row). The verdicts:
 
 | Provider | Verdict | Why |
 |---|---|---|
@@ -99,6 +99,6 @@ No provider's robots.txt blocks its pricing page. No terms clearly forbid the re
 | Groq | Unclear | The website terms bar scraping, but say they do not apply to GroqCloud. The console docs may count as either. |
 | DeepInfra | Unclear | No bot clause. A general clause bars copying and reproducing the provider's property. |
 | xAI | Unclear | The current terms could not be opened (HTTP 403). Older versions mention bots. |
-| Fireworks | Unclear | The terms PDF could not be read. A summary mentions a ban on benchmarking the Service. |
+| Fireworks | Not read any more | The terms (last updated 10 July 2026) were read in full text on 1 Dec 2026. They cover the website and documentation for anyone who accesses them. Clause 2.2(e) bars copying and distributing any part, including by "automated or non-automated scraping", and 2.2(j) bars access by means Fireworks does not provide or authorize. The reader stopped reading Fireworks on 1 Dec 2026. Older sheets keep their Fireworks rows. |
 
-The owner decides what to do with the unclear ones. Choices: ask the provider in writing for permission and keep the reply, read that page by hand, or publish only the numbers with a link back and no copied text. Until the owner decides, the job keeps reading them.
+For xAI, its own terms pages refused the request. A third-party copy of its acceptable use policy, read on 1 Dec 2026, bars access "through unauthorized automated or non-human means". A person should read the official text. The owner decides what to do with the unclear ones. Choices: ask the provider in writing for permission and keep the reply, read that page by hand, or publish only the numbers with a link back and no copied text. Until the owner decides, the job keeps reading them.

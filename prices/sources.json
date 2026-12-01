@@ -306,26 +306,6 @@
           "row": "\\$(?P<input>[\\d.]+) input\\s*\\$(?P<output>[\\d.]+) output"
         }
       ]
-    },
-    {
-      "provider": "Fireworks",
-      "url": "https://docs.fireworks.ai/serverless/pricing",
-      "unit": "usd_per_1m",
-      "unit_check": "(?i)per 1 million tokens",
-      "models": [
-        {
-          "model": "Kimi K3 (Standard)",
-          "mode": "text",
-          "anchor": "| Kimi K3 | $",
-          "row": "\\A\\| [^|]*\\| \\$(?P<input>[\\d.]+) / \\$[\\d.]+ / \\$(?P<output>[\\d.]+)"
-        },
-        {
-          "model": "DeepSeek V4.1 Flash",
-          "mode": "text",
-          "anchor": "| DeepSeek V4.1 Flash | $",
-          "row": "\\A\\| [^|]*\\| \\$(?P<input>[\\d.]+) / \\$[\\d.]+ / \\$(?P<output>[\\d.]+)"
-        }
-      ]
     }
   ]
 }

@@ -163,7 +163,7 @@ Price sheet.
 - `row count`. The sheet has as many rows as the previous sheet.
 - `same rows`. The sheet has the same provider and model rows as the previous sheet.
 
-A row added or removed that is listed in `prices/row-changes.json` for the sheet's date turns `row count` and `same rows` into a FLAG that quotes the note. Any other row change still fails.
+A row added or removed that is listed in `prices/row-changes.json` under a date after the previous sheet's date, up to and including the sheet's date, turns `row count` and `same rows` into a FLAG that quotes the note. Any other row change still fails.
 - `prices present`. Every row has an input price and an output price.
 - `labels`. Every label starts with `published by `, and every source URL is https.
 

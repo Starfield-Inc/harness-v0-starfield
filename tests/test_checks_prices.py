@@ -148,6 +148,18 @@ class TestRules(SheetCase):
         self.assertEqual(self.run_checks(kept("2026-10-24"))["stale rows"].status, PASS)
         self.assertEqual(self.run_checks(self.good_today())["stale rows"].status, PASS)
 
+    def test_a_row_change_listed_between_two_sheets_counts_on_the_next_sheet(self):
+        today, prev = [row("2026-10-30")], [row("2026-10-27"), row("2026-10-27", "B", "m2")]
+        def checks(listed_on):
+            changes = {listed_on: {"removed": [["B", "m2"]], "note": "B dropped m2"}}
+            paths = (self.write("price-sheet-2026-10-30.csv", today), self.write("price-sheet-2026-10-27.csv", prev))
+            (self.dir / "row-changes.json").write_text(json.dumps(changes))
+            return {c.name: c.status for c in check_price_sheet(*paths, self.dir / "row-changes.json")}
+        for listed_on in ("2026-10-28", "2026-10-30"):
+            self.assertEqual((checks(listed_on)["same rows"], checks(listed_on)["row count"]), (FLAG, FLAG), listed_on)
+        for listed_on in ("2026-10-27", "2026-10-31"):
+            self.assertEqual(checks(listed_on)["same rows"], FAIL, listed_on)
+
     def test_a_row_carried_by_the_config_is_never_stale(self):
         old = '"Carried forward from the 2026-10-01 read, no longer on the provider\'s page"'
         rows = [row("2026-10-30"), row("2026-10-30", "B", "m2", how=old, label='"published by B, not on the page on 2026-10-30"')]

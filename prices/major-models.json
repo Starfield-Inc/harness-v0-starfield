@@ -15,7 +15,6 @@
     {"provider": "Mistral", "model": "Mistral Large 4"},
     {"provider": "Together AI", "model": "DeepSeek V4 Pro 0813"},
     {"provider": "Together AI", "model": "Kimi K3"},
-    {"provider": "Fireworks", "model": "Kimi K3 (Standard)"},
     {"provider": "DeepInfra", "model": "Llama-3.3-70B-Instruct-Turbo"}
   ]
 }

@@ -560,7 +560,7 @@ class RepoConfigTests(unittest.TestCase):
         # On 2 Nov 2026 Mistral added Large 4 and dropped two models. On 1 Dec 2026 its table was read from the
         # page text again, and xAI no longer listed grok-build-0.1.
         want = [(p, m, MISTRAL_HTML if m == "Mistral Small 4" else u) for p, m, u in want
-                if m != "grok-build-0.1"]
+                if m != "grok-build-0.1" and p != "Fireworks"]  # Fireworks terms do not allow the read
         want.append(("Mistral", "Mistral Large 4", MISTRAL_HTML))
         got = [(p["provider"], m["model"], p["url"]) for p in self.cfg["pages"] for m in p["models"]]
         got += [(p["provider"], c["model"], c["source_url"])

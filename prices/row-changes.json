@@ -15,8 +15,16 @@
       [
         "xAI",
         "grok-build-0.1"
+      ],
+      [
+        "Fireworks",
+        "Kimi K3 (Standard)"
+      ],
+      [
+        "Fireworks",
+        "DeepSeek V4.1 Flash"
       ]
     ],
-    "note": "xAI no longer lists grok-build-0.1 on its models page"
+    "note": "xAI no longer lists grok-build-0.1 on its models page; Fireworks is no longer read because its terms do not allow it"
   }
 }
