@@ -104,6 +104,6 @@ The log is [`CORRECTIONS.md`](../CORRECTIONS.md), linked from every post. Newest
 
 **Run record** (`results/<run id>.record.json`): the GPU name, memory and compute capability, the driver version, the newest CUDA version the driver supports, the CUDA version of the engine build, the engine and its version, the model and its revision, the precision, the date, the prompt-set hash, the installed vllm, torch and transformers versions, every setting including the full server and benchmark commands, and the harness commit. See [the run record note](run-record.md).
 
-**Speed summary** (`data/speed/speed-<date>.csv`): one row per model, built by `harness/speed_summary.py` from the run CSVs and records, with the mean and range of the repeats.
+**Speed summary** (`data/speed/speed-<date>.csv`): one row per model, built from the run CSVs and records by `harness/speed_summary.py` (removed on 1 Dec 2026, when the daily job stopped running models; see the earlier commits), with the mean and range of the repeats.
 
 The raw JSON from `vllm bench serve --save-result` and from `llama-bench -o json` is kept next to each run as the evidence for its rows.

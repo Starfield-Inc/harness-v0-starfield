@@ -11,8 +11,8 @@ The job runs these steps in order.
 3. It decides whether the day needs a site pull request (see "When a site pull request opens" below). If not, it commits and pushes the data only, and stops.
 4. It commits the new data in a separate `git worktree` of this repository, on the temporary branch `daily-data-YYYY-MM-DD`, which starts from `origin/main`. It never commits in your checkout, never switches your branch and never changes your index.
 5. It builds the site branch (the price sheet, the harness manifest, the prices hub, the price tracker with `npm run tracker` when a price or a major model row changed, and on a day when a price changed the price page and its cover) and runs the site's own commands and checks on it.
-6. If no check has failed, it pushes the data commit with `git push origin daily-data-YYYY-MM-DD:main`. The push is fast-forward only. If any check has failed, it pushes nothing.
-7. It scans the lines it added to the site files for private text (see "Private text in the site files" below). If it finds any, it stops here: it pushes no site branch and opens no pull request.
+6. It scans the lines it added to the site files for private text (see "Private text in the site files" below). If it finds any, it stops here: it pushes no site branch and opens no pull request.
+7. If no check has failed, it pushes the data commit with `git push origin daily-data-YYYY-MM-DD:main`. The push is fast-forward only. If any check has failed, it pushes nothing.
 8. It pushes the site branch and opens a pull request on the site repository with the new pages and a table of the check results.
 9. It removes the temporary worktree and the temporary branch, whether the run passed, failed or stopped with an error.
 
@@ -24,7 +24,7 @@ The job opens a site pull request only on a day with one of these reasons. The p
 - A row of a major model was added or removed. The major models are listed in `prices/major-models.json`. A scheduled price step of a major model counts as a row of that model.
 - It is Monday and neither of the above happened. This weekly refresh keeps the `Last checked:` line on the site from going more than a week stale.
 
-On any other day the job commits the day's price sheet, pushes it to `origin/main` when no check failed, and opens no site pull request. It still posts Slack message A, which says "No site pull request today". It exits with code 0. If a price check failed on such a day, nothing is pushed, the local report and the notification say so (see "When the job opens no pull request"), and the job exits with code 1.
+On any other day the job commits the day's price sheet, scans it for private text (the FAIL check `no host details in data files`), pushes it to `origin/main` when no check failed, and opens no site pull request. It still posts Slack message A, which says "No site pull request today". It exits with code 0. If a price check failed on such a day, nothing is pushed, the local report and the notification say so (see "When the job opens no pull request"), and the job exits with code 1.
 
 ### Your checkout after a push
 

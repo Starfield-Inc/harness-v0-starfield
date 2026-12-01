@@ -148,6 +148,11 @@ class TestRules(SheetCase):
         self.assertEqual(self.run_checks(kept("2026-10-24"))["stale rows"].status, PASS)
         self.assertEqual(self.run_checks(self.good_today())["stale rows"].status, PASS)
 
+    def test_a_row_carried_by_the_config_is_never_stale(self):
+        old = '"Carried forward from the 2026-10-01 read, no longer on the provider\'s page"'
+        rows = [row("2026-10-30"), row("2026-10-30", "B", "m2", how=old, label='"published by B, not on the page on 2026-10-30"')]
+        self.assertEqual(self.run_checks(rows)["stale rows"].status, PASS)
+
     def test_price_changes_ignore_a_carried_row(self):
         prev = [row("2026-10-29"), row("2026-10-29", "B", "m2", inp="0.5")]
         rows = [row("2026-10-30"), row("2026-10-30", "B", "m2", how=CARRIED)]

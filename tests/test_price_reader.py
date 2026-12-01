@@ -318,6 +318,61 @@ def read_mistral(cfg=None, md=None):
     return pr.read_prices(cfg or mistral_config(), fetch, lambda: datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc))
 
 
+class KeptRowTests(unittest.TestCase):
+    """Which earlier rows a model that cannot be read today keeps."""
+
+    def kept(self, last_rows, today="2026-12-01"):
+        import datetime
+        now = lambda: datetime.datetime.fromisoformat(today + "T09:00:00+00:00")
+        cfg = config()
+        cfg["pages"][0]["models"] = cfg["pages"][0]["models"][:1]
+        cfg["pages"].append({**copy.deepcopy(cfg["pages"][0]), "provider": "Other", "url": "https://example.test/other"})
+        fetch = fetcher({URL: page("good"), "https://example.test/other": OSError("down")})
+        rows = pr.read_prices(cfg, fetch, now, {(r["provider"], r["model"]): r for r in last_rows})
+        return {r["model"]: r for r in rows if r["provider"] == "Other"}
+
+    def test_a_step_row_from_an_older_sheet_does_not_come_back(self):
+        got = self.kept([last_row("alpha-1", provider="Other", read_date="2026-11-30"),
+                         last_row("alpha-1 from 2026-11-15", "4", "8", provider="Other", read_date="2026-11-01")])
+        self.assertEqual(list(got), ["alpha-1"])
+
+    def test_a_step_that_is_still_ahead_is_kept_with_its_model(self):
+        got = self.kept([last_row("alpha-1", provider="Other", read_date="2026-11-30"),
+                         last_row("alpha-1 from 2027-01-01", "4", "8", provider="Other", read_date="2026-11-30")])
+        self.assertEqual(list(got), ["alpha-1", "alpha-1 from 2027-01-01"])
+
+    def test_a_step_that_has_come_replaces_the_base_price_and_is_not_kept_as_a_row(self):
+        got = self.kept([last_row("alpha-1", "1", "2", provider="Other", read_date="2026-11-30"),
+                         last_row("alpha-1 from 2026-12-01", "4", "8", provider="Other", read_date="2026-11-30")])
+        self.assertEqual(list(got), ["alpha-1"])
+        self.assertEqual((got["alpha-1"]["input_usd_per_1m"], got["alpha-1"]["output_usd_per_1m"]), ("4", "8"))
+
+    def test_each_kind_of_unreadable_row_is_kept_and_named_while_the_rest_is_read(self):
+        """One readable model stays on the page, so these cases keep the last price instead of stopping the run."""
+        cases = {
+            "model not found": lambda c: c["models"][0].update(anchor="no-such-model |"),
+            "price not a number": lambda c: c["models"][0].update(row=r"\|\s*(?P<input>[a-z]+)\s*\|\s*(?P<output>[a-z]+)"),
+            "wrong unit": lambda c: c.update(unit_check="per 1K tokens only"),
+            "required page date missing": lambda c: c.update(page_date=r"Updated on (?P<date>\d{4}-\d{2}-\d{2})"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                cfg = config()
+                other = copy.deepcopy(cfg["pages"][0])
+                other.update(provider="Other", url="https://example.test/other")
+                other["models"] = other["models"][:1]
+                change(other)
+                cfg["pages"].append(other)
+                report = []
+                rows = pr.read_prices(cfg, fetcher({URL: page("good"), other["url"]: page("good")}), NOW,
+                                      {("Other", "alpha-1"): last_row("alpha-1", provider="Other")}, report)
+                self.assertEqual(len(report), 1)
+                self.assertTrue(report[0].startswith("Other / alpha-1:"), report)
+                kept = [r for r in rows if r["provider"] == "Other"]
+                self.assertEqual([r["how_read"].split(" from")[0] for r in kept], ["Kept"])
+                self.assertEqual(len([r for r in rows if r["provider"] == "Acme"]), 4)
+
+
 class MistralPageTests(unittest.TestCase):
     """The Mistral block of prices/sources.json against the page saved on 1 Dec 2026."""
 

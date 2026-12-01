@@ -1044,6 +1044,9 @@ class SitePrReasonTests(unittest.TestCase):
         got = self.reasons(MAIN + OTHER + [STEP, step])
         self.assertTrue(any("a major model row was added" in r and "gpt-6.1-sol from 2027-01-01" in r for r in got), got)
 
+    def test_a_non_major_row_that_is_gone_needs_no_pull_request(self):
+        self.assertEqual(self.reasons(MAIN + [OTHER[1]] + [STEP]), [])
+
     def test_only_the_first_three_price_changes_are_named(self):
         got = self.reasons([(p, m, i, str(int(o) + 1)) for p, m, i, o in MAIN] + OTHER + [STEP])
         self.assertIn("and 1 more", got[0])
@@ -1091,6 +1094,16 @@ class DataOnlyDayTests(unittest.TestCase):
         self.assertEqual(res.pr_urls, [])
         self.assertIn(Check("harness push", PASS, "origin main already holds the day's data, so nothing was committed or pushed"),
                       res.checks)
+
+    def test_a_sheet_with_private_text_is_not_pushed(self):
+        self.s.sheet.write_text(self.s.sheet.read_text().replace(
+            "Script: page text", "ssh node7.lab.example.org", 1))
+        res = self.run_publish()
+        self.assertEqual((res.pr_urls, res.skipped), ([], ""))
+        self.assertEqual(git(self.s.harness_remote, "log", "--format=%s", "-3").splitlines(), ["first"])
+        scan = next(c for c in res.checks if c.name == "no host details in data files")
+        self.assertEqual(scan.status, FAIL)
+        self.assertNotIn("node7", scan.detail)
 
     def test_a_failed_check_pushes_nothing_and_keeps_a_local_report(self):
         bad = PriceResult(DAY, self.s.sheet, self.s.prev_sheet, [Check("price read", FAIL, "page down")])

@@ -127,7 +127,7 @@ def _stale_rows(today, prev):
         return Check("stale rows", PASS, "no read date to compare with")
     day, stale = date.fromisoformat(m.group(1)), []
     for r in today["rows"]:
-        last = carried_from(r.get("how_read"))
+        last = carried_from(r.get("how_read")) if (r.get("how_read") or "").startswith("Kept from") else None
         if last and (day - date.fromisoformat(last)).days >= STALE_DAYS:
             stale.append(f"{_key(r)} last read on {last}")
     if stale:

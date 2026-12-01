@@ -30,6 +30,7 @@ HOW_READ = {"text": "Script: page text", "html": "Script: raw HTML", "markdown":
 CARRIED_HOW_READ = "Carried forward from the {date} read, no longer on the provider's page"
 KEPT_HOW_READ = "Kept from the {date} read, page not readable on {today}"
 KEPT_LABEL = "published by {provider}, last read on {date}, not readable on {today}"
+STEP_DATE = re.compile(r"^(.+) from (\d{4}-\d{2}-\d{2})$")
 CARRIED_FROM = re.compile(r"^(?:Carried forward|Kept) from the (\d{4}-\d{2}-\d{2}) read")
 USER_AGENT = ("StarfieldModelWatchPriceReader/0.1 "
               "(reads each public pricing page once a day; contact hello@starfield.net)")
@@ -274,11 +275,21 @@ def _carried_row(page, entry, raw, read_date, text=None):
 
 def _kept_rows(provider, name, last_rows, read_date):
     """The last known rows of a model that could not be read today (its step rows too), with the price unchanged."""
-    out = []
+    base = last_rows.get((provider, name))
+    if base is None:
+        return []
+    # A step row counts only when it comes from the same sheet as the base row and its date is still ahead.
+    # A step whose date has come is the price that applies now, so it replaces the base price.
+    steps = []
     for (prov, model), row in last_rows.items():
-        if prov != provider or not (model == name or model.startswith(f"{name} from ")):
-            continue
-        last = carried_from(row.get("how_read")) or row["read_date"]
+        m = STEP_DATE.fullmatch(model)
+        if prov == provider and m and m.group(1) == name and row["read_date"] == base["read_date"]:
+            steps.append((m.group(2), row))
+    due = [row for day, row in sorted(steps) if day <= read_date]
+    current = {**base, **{k: due[-1][k] for k in ("input_usd_per_1m", "output_usd_per_1m")}} if due else base
+    out = []
+    for row in [current] + [row for day, row in sorted(steps) if day > read_date]:
+        last = carried_from(base.get("how_read")) or base["read_date"]
         out.append({**row, "read_date": read_date, "page_date_if_shown": "none",
                     "how_read": KEPT_HOW_READ.format(date=last, today=read_date),
                     "label": KEPT_LABEL.format(provider=provider, date=last, today=read_date)})

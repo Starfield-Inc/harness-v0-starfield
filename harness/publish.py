@@ -178,7 +178,8 @@ def site_pr_reasons(day, today_sheet, previous_sheet, major):
     A price changed, a major model row was added or removed, or it is Monday (the weekly refresh that
     keeps the Last checked line fresh)."""
     reasons = []
-    changes = price_changes(today_sheet, previous_sheet)
+    # A row that is gone is a row change, judged for major models only below, not a price change.
+    changes = [c for c in price_changes(today_sheet, previous_sheet) if not c.endswith(": not read today")]
     if changes:
         reasons.append("a price changed: " + "; ".join(changes[:3]) + (f" and {len(changes) - 3} more" if len(changes) > 3 else ""))
     now, before = _major_keys(today_sheet, major), _major_keys(previous_sheet, major)
@@ -838,7 +839,13 @@ def _push_data_only(day, repo, price_result, inputs, header, ctx: _Site, progres
     try:
         _sh(runner, ["git", "worktree", "add", "-q", "-b", data_branch(day), str(data_dir), "origin/main"], cwd=repo)
         sha, committed, data_paths = _commit_data(repo, data_dir, _data_groups(day, price_result), runner)
-        if not committed:
+        sheet_text = Path(price_result.sheet).read_text(encoding="utf-8")
+        hits = scan_added_lines("\n".join("+" + line for line in sheet_text.splitlines()), ctx.env)
+        own.append(Check("no host details in data files", FAIL if hits else PASS,
+                         f"private text matched: {', '.join(hits)}" if hits else "the price sheet was scanned, no private text"))
+        if hits:
+            own.append(Check("harness push", FLAG, "not pushed: the price sheet holds private text"))
+        elif not committed:
             own.append(Check("harness push", PASS, "origin main already holds the day's data, so nothing was committed or pushed"))
             pushed = True
         elif is_draft(inputs):
