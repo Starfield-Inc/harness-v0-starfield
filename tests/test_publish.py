@@ -1200,6 +1200,27 @@ class TrackerStepTests(PricePageOnChangeTests):
         self.assertEqual(by_name["tracker cover"], FAIL)
         self.assertIn("site SEO check", by_name)
 
+    def test_the_pending_mark_of_a_model_the_sheet_now_has_is_removed_and_other_marks_stay(self):
+        s, fake = self.setup("t5", changed=True)
+        self.with_tracker(s, "t5")
+        seed = Path(self.tmp.name) / "t5" / "seed"
+        listed = {"note": "n", "models": [{"provider": "xAI", "model": "grok-4.7", "pending_until_in_sheet": True},
+                                          {"provider": "Acme", "model": "next-1", "pending_until_in_sheet": True},
+                                          {"provider": "OpenAI", "model": "gpt-6.1-sol"}]}
+        (seed / "deploy").mkdir(exist_ok=True)
+        (seed / "deploy/major-models.json").write_text(json.dumps(listed, indent=2) + "\n")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "site with a pending mark")
+        git(seed, "push", "-q", "origin", "main")
+        res = self.publish(s, fake)
+        after = json.loads(self.show(s, "deploy/major-models.json"))
+        self.assertEqual(after["models"], [{"provider": "xAI", "model": "grok-4.7"},
+                                           {"provider": "Acme", "model": "next-1", "pending_until_in_sheet": True},
+                                           {"provider": "OpenAI", "model": "gpt-6.1-sol"}])
+        self.assertEqual(after["note"], "n")
+        self.assertIn(Check("major list marks", PASS,
+                            "removed the pending mark from deploy/major-models.json for xAI grok-4.7"), res.checks)
+
     def test_tracker_does_not_run_on_a_weekly_refresh_alone(self):
         s, fake = self.setup("t3")
         self.with_tracker(s, "t3")

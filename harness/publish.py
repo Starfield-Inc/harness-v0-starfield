@@ -660,6 +660,25 @@ def _step(runner, name, argv, cwd, detail, env=None):
     return Check(name, FAIL, f"`{' '.join(argv[:3])}` failed: {_tail(res.stderr or res.stdout)}")
 
 
+def _clear_pending_models(clone, sheet):
+    """The site's deploy/major-models.json marks a model announced before its first sheet with
+    "pending_until_in_sheet": true, and its tests fail once a sheet holds the model while the mark is still
+    there. Remove the mark of every model that today's sheet has. Returns the names cleared."""
+    path = clone / "deploy" / "major-models.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    present = {(r["provider"], r["model"]) for r in read_sheet(sheet)[1]}
+    cleared = []
+    for entry in data.get("models", []):
+        if entry.get("pending_until_in_sheet") and (entry.get("provider"), entry.get("model")) in present:
+            del entry["pending_until_in_sheet"]
+            cleared.append(f"{entry['provider']} {entry['model']}")
+    if cleared:
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return cleared
+
+
 def _update_manifest(clone, sha, additions):
     path = clone / "deploy" / "harness-manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -951,6 +970,9 @@ def _build_site(day, repo, price_result, inputs, header, sha, committed, data_di
     if has_last_checked:
         _set_last_checked(clone, read_day, last_checked_line(read_day, previous_day, changed, day, bool(changes)))
     repo_url = _update_manifest(clone, sha, additions)
+    if cleared := _clear_pending_models(clone, price_result.sheet):
+        own.append(Check("major list marks", PASS, "removed the pending mark from deploy/major-models.json for "
+                                                   + ", ".join(cleared)))
     if changes:
         flags_extra.append(Check("price changes", FLAG, "; ".join(changes)))
     tracker = run_tracker and _has_npm_script(clone, "tracker")
