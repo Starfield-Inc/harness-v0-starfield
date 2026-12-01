@@ -33,6 +33,7 @@ LONG_COMMANDS = (["npm", "ci"], ["npm", "test"])
 SCRIPT_READS_FROM = date(2026, 10, 28)
 DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 SITE_COMMIT = "Daily price pages:"
+TRACKER_KEY = "research/llm-api-prices"
 DEFAULT_MAJOR_MODELS = Path(__file__).resolve().parent.parent / "prices" / "major-models.json"
 REFRESH_WEEKDAY = 0  # Monday
 # Each pattern is case-insensitive. "ssh" needs word edges so "hash" style text does not hit.
@@ -1033,6 +1034,19 @@ def _write_price_page(clone, day, repo, price_result, previous_day, changes, har
     return check, flags
 
 
+def _tracker_cover(runner, clone, env):
+    """The tracker page's cover prints its description, which carries the read date, so it is drawn again after
+    `npm run tracker`. The site's tests fail on an out of date cover."""
+    chrome = env.get("HARNESS_CHROME") or DEFAULT_CHROME
+    if not Path(chrome).exists():
+        return Check("tracker cover", FAIL, "Chrome was not found; set HARNESS_CHROME to its path.")
+    for argv in (["npm", "run", "build"], ["npm", "run", "graphics", "--", "heroes", TRACKER_KEY]):
+        res = _sh(runner, argv, cwd=clone, env={"CHROME": chrome}, check=False)
+        if res.returncode != 0:
+            return Check("tracker cover", FAIL, f"`{' '.join(argv)}` failed: {_tail(res.stderr or res.stdout)}")
+    return Check("tracker cover", PASS, "the tracker page's cover was drawn again with npm run graphics")
+
+
 def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, tracker):
     def step(name, argv, detail, extra_env=None):
         return name, lambda: _step(runner, name, argv, clone, detail, extra_env)
@@ -1051,6 +1065,7 @@ def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, tracke
     if tracker:
         steps.append(step("tracker page", ["npm", "run", "tracker"],
                           "the price tracker page regenerated with npm run tracker"))
+        steps.append(("tracker cover", lambda: _tracker_cover(runner, clone, env)))
     steps += [
         step("site golden file", ["node", "--test", "deploy/content.golden.test.mjs"],
              "golden file regenerated with UPDATE_GOLDEN=1", {"UPDATE_GOLDEN": "1"}),
@@ -1062,7 +1077,7 @@ def _run_site_steps(runner, clone, harness_dir, sha, day, env, make_page, tracke
     for i, (name, run) in enumerate(steps):
         out.append(run())
         # A missing cover fails two site tests but stops nothing else, so the draft lists every other result.
-        if out[-1].status == FAIL and name != "cover image":
+        if out[-1].status == FAIL and name not in ("cover image", "tracker cover"):
             later = [n for n, _ in steps[i + 1:]]
             out += [Check(n, FAIL, f"not run because {name} failed") for n in ("cover image", "site tests") if n in later]
             break

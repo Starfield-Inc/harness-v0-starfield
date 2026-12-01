@@ -1177,6 +1177,11 @@ class TrackerStepTests(PricePageOnChangeTests):
         res = self.publish(s, fake)
         self.assertIn("npm run tracker", self.site_commands(fake))
         self.assertIn(Check("tracker page", PASS, "the price tracker page regenerated with npm run tracker"), res.checks)
+        ran = [" ".join(a) for a in fake.argvs() if a[0] in ("npm", "node")]
+        cover = "npm run graphics -- heroes research/llm-api-prices"
+        self.assertLess(ran.index("npm run tracker"), ran.index(cover))
+        self.assertLess(ran.index(cover), ran.index("npm test"))
+        self.assertIn("tracker cover", [c.name for c in res.checks if c.status == PASS])
 
     def test_a_site_without_the_script_gets_a_flag_not_a_failure(self):
         s, fake = self.setup("t2", changed=True)
@@ -1184,6 +1189,16 @@ class TrackerStepTests(PricePageOnChangeTests):
         self.assertNotIn("npm run tracker", self.site_commands(fake))
         self.assertIn(Check("tracker page", FLAG, "the site has no tracker script yet"), res.checks)
         self.assertFalse(res.draft)
+
+    def test_a_tracker_cover_that_cannot_be_drawn_drafts_the_pr_and_the_other_checks_still_run(self):
+        s, fake = self.setup("t4", changed=True)
+        self.with_tracker(s, "t4")
+        fake.fail_on.add("npm run graphics")
+        res = self.publish(s, fake)
+        self.assertTrue(res.draft)
+        by_name = {c.name: c.status for c in res.checks}
+        self.assertEqual(by_name["tracker cover"], FAIL)
+        self.assertIn("site SEO check", by_name)
 
     def test_tracker_does_not_run_on_a_weekly_refresh_alone(self):
         s, fake = self.setup("t3")
